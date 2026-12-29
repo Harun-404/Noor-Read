@@ -94,6 +94,14 @@ export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', '
 export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export const prettyDay = k => { const d = parseKey(k); return `${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
 
+/* ---------- the Library's default arrangement ---------- */
+/** Three widgets in a row, then "Back to reading" across the window, then the PDFs. A new object each time, because the layout is edited in place. */
+export const defaultLayout = () => ({
+  widgets: ['heat', 'week', 'streak'],
+  wdLayout: { heat: { x: 0, y: 0, w: 423, h: 142, z: 1 }, week: { x: 433, y: 0, w: 214, h: 142, z: 2 }, streak: { x: 657, y: 0, w: 198, h: 142, z: 3 } },
+  wdBlocks: { cont: { x: 0, y: 154, w: 1418, mode: 'full' }, pdfs: { x: 0, y: 322, w: 1033, mode: 'free' } },
+});
+
 /* ---------- widget size ---------- */
 /** Size (width, height) each widget starts with, and the smallest it may be made. */
 export const BASE = { heat: [1000, 250], week: [300, 250], streak: [300, 250] };

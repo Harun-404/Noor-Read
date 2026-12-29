@@ -1,6 +1,6 @@
 'use strict';
 const { app, BrowserWindow, Menu, dialog, shell, session, ipcMain, nativeTheme } = require('electron');
-nativeTheme.themeSource = 'dark';   // the app is dark everywhere: native dropdown lists, date pickers, scrollbars and dialogs follow it
+nativeTheme.themeSource = 'dark';   // default until the saved Theme setting is read (applyTheme)
 const path = require('path');
 const fs = require('fs');
 
@@ -63,7 +63,14 @@ else {
   app.whenReady().then(start).catch((e) => { log(`Startup failed: ${e && e.stack || e}`, 'ERROR'); logger.flush(); dialog.showErrorBox('Noor Read', `Noor Read could not start:\n${e && e.message}`); app.quit(); });
 }
 
+// The interface theme (Settings > Theme): 'dark' (default), 'light' or 'system'. www/light.css follows it through prefers-color-scheme.
+async function applyTheme() {
+  const theme = (await store.readSettingsObject())?.theme;
+  nativeTheme.themeSource = theme === 'light' || theme === 'system' ? theme : 'dark';
+}
+
 async function start() {
+  await applyTheme();
   logger.cleanup();
   log('Noor Read starting.');
   logger.dbgRaw(`===== Noor Read debug log · started ${new Date().toISOString()} · pid ${process.pid} · Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · ${process.platform} ${process.arch} =====`);
@@ -78,7 +85,10 @@ async function start() {
     wwwRoot: path.join(__dirname, 'www'),
     hooks: {
       routeOpen: (s, file, wait) => (tabs ? tabs.route(s, file, wait) : false),   // true, false, or 'hold' (a Library view waits for the new tab)
+      handOver: (s) => (tabs ? tabs.handOver(s) : false),
+      saved: (s) => tabs?.saved(s),
       keepOnClear: [CHROMIUM_DIR],
+      settingsChanged: () => { applyTheme(); tabs?.relayout(); },
       portFile: path.join(DATA_DIR, 'port.txt'),
       desktopDir: () => app.getPath('desktop'),
       openPath: (p) => shell.openPath(p),
@@ -103,6 +113,8 @@ async function start() {
         v8CacheOptions: 'bypassHeatCheck' },   // keep the compiled copy of the page script and pdf.js after the first run (not only after a few)
     },
   });
+  let newsT = 0;
+  store.onChange(() => { if (!newsT) newsT = setTimeout(() => { newsT = 0; tabs.libraryChanged(); }, 300); });   // several writes in a row are one message
   await tabs.start(fileFromArgv(process.argv, process.cwd()));
   maybeOpenDefaultAppsSettings();
   startUpdater();

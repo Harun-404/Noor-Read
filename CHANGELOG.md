@@ -10,6 +10,50 @@ Version 3.0 replaced that with the current Electron app (`main.js`, `preload.js`
 `src/*.js`). Their fixes are kept here for history even though the underlying
 file (`server.ps1`) no longer exists.
 
+## 6.0.0
+
+- **Fixed:** in Library > Words, dragging a box, Ctrl+A and right-click acted as if the PDF shelf were showing. Selection now works on words: drag a box, Ctrl+click, Ctrl+A or **Select**, then Export or Delete.
+- **New:** more word sorting: Oldest, Least looked up, Z to A and By book. The choice is remembered.
+- **Changed:** word sorting is a dropdown, with the current choice in the accent colour instead of a white button.
+- **Fixed:** Esc now closes a delete confirmation while select mode is on (it used to leave select mode behind the dialog).
+- **Fixed:** the Words entry in the sidebar no longer shows an empty count badge.
+- **Changed:** Essentials is now the default toolbar view: Open, Save and Print go inside ⋯, while Dark mode and Page colours stay on the bar. Settings shows which view you are in (Essentials, All buttons or Custom).
+- **Fixed:** touchpad scrolling no longer builds up speed or keeps running while your fingers rest. Scroll glide now applies to the mouse wheel only.
+- **Changed:** zooming is smooth: the pages scale as you pinch or scroll and sharpen once you stop.
+- **Faster:** reopening a PDF draws the page you were on first (it could draw an off-screen page before it), and the page renderer starts while the file is still loading.
+- **Fixed:** after maximizing or resizing the window, the toolbar's ⋯, colour and tools menus could open far to the left of their button.
+- **New:** Settings > Reading > Toolbar, with four layouts. **Adaptive** (default) folds buttons into a ⋯ menu, a colour dot and a tools button as the window narrows; **Full**, **Menu** and **Compact** stay fixed. **Toolbar button size: Small** packs any of them tighter. **Buttons on the toolbar** picks which ones show; the rest move into ⋯.
+- **Changed:** the full-window Library now closes by sliding off to the left ("Fade" in Settings still fades).
+- **Fixed:** with one pane, right-clicking the Library button no longer opens it with an empty strip on top.
+- Switching tabs is a clean cut: the page is no longer dimmed and faded back after the switch.
+- A newly opened PDF tab no longer fades up from blank after it has appeared.
+- **Fixed:** the first Library opening no longer freezes. With one pane the closed Library stays drawn underneath the page, so opening it only brings it to the front (no fade).
+- While the window is minimized the drawn Library is moved away, and put back after restoring.
+- Being taken to a PDF that is already open uses a shorter, gentler zoom instead of a long dim.
+- **Changed:** with one PDF open, the Library is now the same full-window view as side by side: no empty strip on top, and the window can be dragged by its top bar.
+- **Changed:** restored tabs load only after the app has been left alone for 2 seconds.
+- **Fixed:** cards and widgets update 0.2 s after the Library opens, not 0.6 s after.
+- **Added:** with the activity log on, each Library opening records how smoothly it ran (`library-frames`).
+- **Changed:** the Library slides in at once, keeps itself up to date while hidden, and only changes the cards that differ instead of redrawing the shelf.
+- **Fixed:** with one PDF open twice, the copy you were on is the one selected after a restart.
+- **New:** one PDF can be open in several tabs, panes and windows. Right-click a tab: Duplicate tab / Duplicate in new window. The copy you click is the one you edit; the others update after each save.
+- **New:** the Settings window can be dragged; double-click its title to centre it.
+- **Fixed:** Settings could open partly off-screen.
+- **Changed:** the Library slides in first and refreshes its cards afterwards, to stop the stutter.
+- **New:** Settings > Theme: Dark (default), Light or Match system, for the app interface only. PDF page colours are unchanged.
+
+- **New:** right-clicking a word shows its definition. No Ctrl needed.
+- **New:** right-clicking empty space opens a round wheel menu (Highlight, Pen, Eraser, Undo, Flag, Dark, Fit width, Library, More). Settings > Dictionary can switch it off.
+- **New:** a three-finger tap on a touchscreen, or a middle click, opens the wheel.
+- **Changed:** the highlight menu is restyled, with labels and a Define button.
+- **Fixed:** two-finger tap on a mark did not open its menu.
+- **Fixed:** on a touchscreen, a two-finger tap on a word or empty space did nothing.
+
+## 5.13.3
+
+- **Fixed:** switching tabs could change the toolbar while the previous PDF stayed on screen for 1-3 seconds. Switches are now near-instant, and restored tabs load in the background after startup.
+- **Fixed:** tabs that are not on screen no longer count toward reading activity.
+
 ## 5.13.2
 
 - **Security:** updated `semver` (ships with the updater) and the build-only `tar`, `minimatch` and `plist` to patched versions through `overrides` in `package.json`.

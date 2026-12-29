@@ -31,3 +31,72 @@ body.chromeHost #bar{gap:6px;padding-top:6px;padding-bottom:6px;row-gap:6px}
 
 /* Under the Library view: nothing here may drag the window. */
 html.covered,html.covered *{-webkit-app-region:no-drag!important}
+
+/* ---------- toolbar layouts (toolbar.js): a class on #bar folds a group away and shows the button that holds it ---------- */
+#bar #moreBtn,#bar #colorBtn,#bar #toolBtn{display:none}
+#bar.f-actions #moreBtn,#bar.f-colors #colorBtn,#bar.f-tools #toolBtn{display:inline-flex}
+#bar.f-actions :is(#open,#save,#print,#toneBtn,#gear){display:none}
+body.noauto #bar.f-actions #save{display:inline-flex}   /* autosave off: Save stays in reach */
+#bar.f-dark #dark,#bar.f-extra :is(#pagesBtn,#hideBtn,#flagBtn),#bar.f-colors #inkPill,#bar.f-tools #tools,#bar.f-zoom :is(#zin,#zout){display:none}
+/* the status shrinks to its dot, but words come back when something is wrong */
+#bar.f-status #status{width:auto;min-width:8px}
+body:not(.noauto) #bar.f-status #status:not(:has(#dot.bad)) #stext{display:none}   /* autosave off: "Unsaved – Ctrl+S" must stay readable */
+/* the very narrowest: no page total, no status dot unless something is wrong, smaller gaps */
+body.chromeHost #bar.f-tight{gap:2px}
+#bar.f-tight #pgn,#bar.f-tight #status:not(:has(#dot.bad)){display:none}
+#bar.measure{flex-wrap:nowrap}
+#bar.measure>*{flex-shrink:0}
+#bar #colorBtn i{width:16px;height:16px;border-radius:50%;box-shadow:inset 0 0 0 1px #ffffff55}
+#bar #toolBtn u{width:0;height:0;border:3.5px solid transparent;border-top-color:currentColor;border-bottom:0;text-decoration:none;opacity:.7}
+#bar #toolBtn.on{color:var(--accent)}
+
+/* menus: drawn by menu.html, a see-through view above everything (src/tabs.js) */
+html.menuHost,html.menuHost body{background:transparent;overflow:hidden}
+#tbPop{position:fixed;z-index:700;max-height:calc(100vh - 60px);overflow:auto;padding:6px;background:#1a1920;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 34px #000a;color:var(--text);-webkit-app-region:no-drag;user-select:none}
+#tbPop:empty{display:none}
+#tbPop.more,#tbPop.tools{width:240px}
+#tbPop.colors{width:208px;padding:12px}
+#tbPop hr{border:0;border-top:1px solid var(--line);margin:5px 4px}
+#tbPop hr:last-child{display:none}
+.tbRow{display:flex;align-items:center;gap:10px;width:100%;height:32px;padding:0 10px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.tbRow:hover:not(:disabled){background:#ffffff12}
+.tbRow.on{color:var(--accent)}
+.tbRow:disabled{opacity:.35;cursor:default}
+.tbRow i{display:flex;justify-content:center;width:18px;font-style:normal}
+.tbRow span{flex:1}
+.tbRow kbd{font:11px system-ui,sans-serif;color:var(--muted)}
+.tbColors{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;justify-items:center}
+.tbSize{display:flex;align-items:center;gap:10px;margin-top:12px;color:var(--muted);font-size:12px}
+.tbSize input{flex:1;min-width:0;accent-color:var(--accent)}
+@media (prefers-color-scheme:light){#tbPop{background:#e2e2e8;box-shadow:0 12px 34px #0003}.tbRow:hover:not(:disabled){background:#0000000f}}
+
+/* ---------- small buttons (Settings > Toolbar button size): the same toolbar, packed tighter; layouts and folding work on top of it ---------- */
+body.chromeHost.tb-small #bar:not(.f-tight){gap:3px}
+body.chromeHost.tb-small #bar{padding-top:4px;padding-bottom:4px;row-gap:3px}
+body.tb-small #bar .b{height:24px;min-width:24px;padding:0 3px;font-size:12px}
+body.tb-small #bar .b svg{width:14px;height:14px}
+body.tb-small #bar .pill{height:27px;padding:0 2px;gap:0}
+body.tb-small #bar .grp{gap:0}
+body.tb-small #bar #pg{width:32px;height:21px}
+body.tb-small #bar #pgn{padding-right:4px;font-size:11.5px}
+body.tb-small #bar #zfit{min-width:42px!important}
+body.tb-small #bar #inkPill{gap:6px;padding:0 6px}
+body.tb-small #bar #swatches{gap:5px}
+body.tb-small #bar .sw{width:14px;height:14px;outline-offset:1px}
+body.tb-small #bar #cc{width:18px;height:18px}
+body.tb-small #bar #range{width:48px}
+body.tb-small #bar #colorBtn i{width:13px;height:13px}
+/* Open is its folder icon alone, and the status its dot (words come back when something needs saying) */
+body.tb-small #bar #open{font-size:0;gap:0}
+body.tb-small #bar #save{padding:0 9px}
+body.tb-small #bar #status{width:auto;min-width:8px}
+body.tb-small:not(.noauto) #bar #status:not(:has(#dot.bad)) #stext{display:none}
+
+/* ---------- buttons the person took off the toolbar (Settings > Buttons on the toolbar): body.off-*, on top of every layout ---------- */
+body:is(.off-open,.off-save,.off-print,.off-tone,.off-dark,.off-gear,.off-pages,.off-hide,.off-flag) #bar #moreBtn{display:inline-flex}
+body.off-open #bar #open,body.off-print #bar #print,body.off-tone #bar #toneBtn,body.off-dark #bar #dark,body.off-gear #bar #gear,
+body.off-pages #bar #pagesBtn,body.off-hide #bar #hideBtn,body.off-flag #bar #flagBtn,body.off-save:not(.noauto) #bar #save{display:none}
+body.off-colors #bar #inkPill{display:none}
+body.off-colors #bar #colorBtn{display:inline-flex}
+body.off-status #bar #status{width:auto;min-width:8px}
+body.off-status:not(.noauto) #bar #status:not(:has(#dot.bad)) #stext{display:none}

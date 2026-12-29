@@ -39,6 +39,10 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
   const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch { return {}; } };
   const settings = () => readJson(store.paths.settings);
   const alive = () => win && !win.isDestroyed();
+  // Reading mode (a setting, off by default): while a PDF is on screen the toolbar and tab strips are hidden. The floating button brings them back ("peek").
+  let peek = false, lastZen = false;
+  const readingOn = () => (settings() || {}).readingMode === true;
+  const isZen = () => readingOn() && !peek && !!(active && active.s.cur);
   // Panes work like Obsidian's. The window holds a tree of PANES (src/splittree.js: rows and columns, each with its shares of the space). A pane is a
   // GROUP of tabs and shows one of them, and every pane draws its own tab strip along its top edge (www/tabstrip.js, inside the pane's page).
   // While there is more than one pane they lose their toolbar: ONE shared toolbar (`chrome`, a view across the top that mirrors the focused pane's
@@ -47,6 +51,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
   // of its tabs) or on its left / right / top / bottom edge (it gets a pane of its own there): see "drop zones" below. A pane left with no tabs closes.
   let shelfWarm = 0;
   let shelf = null;   // side by side: the Library is a view of its own, above everything (see openShelf)
+  let menu = null;
   let tree = null, geo = null, chrome = null, drag = null, tdrag = null, overlay = null, hint = null;
   const groups = new Map();   // pane id -> { id, tabs: [tab ids, in strip order], sel: the tab it shows }
   let gseq = 0;
@@ -139,6 +144,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
 
   function publish() {
     if (!alive() || closing) return;
+    if (lastZen !== isZen()) layout();   // a PDF arrived in (or left) the tab on screen
     const max = win.isMaximized();
     for (const t of tabs) {   // every page draws the strip of its own pane
       const wc = wcOf(t); if (!wc) continue;
@@ -147,7 +153,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
       wc.send('win:max-changed', max);
     }
     if (chromeAlive()) chrome.wc.send('win:max-changed', max);
-    if (!opts.secondary) try { fs.writeFileSync(stateFile, JSON.stringify({ files: tabs.map((t) => t.s.cur).filter(Boolean), active: active && active.s.cur })); } catch {}   // only the first window is remembered
+    if (!opts.secondary) try { fs.writeFileSync(stateFile, JSON.stringify({ files: tabs.map((t) => t.s.cur).filter(Boolean), active: active && active.s.cur, index: tabs.filter((t) => t.s.cur).indexOf(active) })); } catch {}   // only the first window is remembered
   }
   const run = (t, js) => { const wc = wcOf(t); if (!wc) return; wc.executeJavaScript(js).catch(() => {}); };
   const show = (t, flash, slide) => { if (t.s.cur) run(t, `window.nrTab&&window.nrTab.show(${!!flash},${!!slide})`); };
@@ -161,6 +167,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     win.contentView.addChildView(view);
     wirePage(wc, win);
     wc.on('before-input-event', keys);
+    watchInput(wc);
     wc.on('destroyed', () => { if (chrome && chrome.wc === wc) chrome = null; });
     wc.loadURL(`${origin()}/chrome.html`).catch(() => {});
     return chrome;
@@ -182,21 +189,42 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     const wc = view.webContents, sh = { view, wc, s, open: false, hiding: false, target: null, safeT: 0, ready: null };
     shelf = sh;
     try { view.setBounds(shelfBox(false)); } catch {}
-    win.contentView.addChildView(view);
+    win.contentView.addChildView(view, 0);
     wirePage(wc, win);
     wc.on('before-input-event', keys);
+    watchInput(wc);
     wc.on('destroyed', () => { try { server.dropSession(s); } catch {} if (shelf === sh) shelf = null; });
-    sh.ready = new Promise((res) => { let d = false; const fin = (v) => { if (!d) { d = true; res(v); } }; wc.on('did-finish-load', () => fin(true)); setTimeout(() => fin(false), 8000); });
+    sh.ready = new Promise((res) => { let d = false; const fin = (v) => { if (!d) { d = true; res(v); } }; wc.on('did-finish-load', () => { fin(true); sh.ready = Promise.resolve(true); });   /* a load slower than 8 s must not leave the Library dead */ setTimeout(() => fin(false), 8000); });
     wc.loadURL(server.urlFor(s, '&shelf=1')).catch(() => {});
+    sh.ready.then((ok) => { if (ok) { sh.loaded = true; placeShelf(); } });
     return sh;
   }
   const soloEmpty = (t) => !splitting() && tabs.length === 1 && tabs[0] === t && !t.s.cur;
+  // With one pane, the closed Library does not wait outside the window: it rests at full size UNDERNEATH the page, already laid out and drawn, so opening it
+  // only raises it. (Parked outside, it got no frames and not even the window's new size, and did all of that work on the click.)
+  // Side by side the gaps between panes would show it, so there it is parked as before.
+  function placeShelf() {
+    const sh = shelf;
+    if (!sh || sh.wc.isDestroyed() || !alive()) return;
+    try {
+      if (sh.open) { sh.view.setBounds(shelfBox(true)); win.contentView.addChildView(sh.view); return; }   // open: follows the window, stays on top
+      const rest = !splitting() && !sh.away && !win.isMinimized();
+      if (rest && win.contentView.children[0] !== sh.view) win.contentView.addChildView(sh.view, 0);
+      const box = shelfBox(rest), now = sh.view.getBounds();
+      clearTimeout(sh.sizeT);
+      if (now.x !== box.x) sh.view.setBounds(box);
+      else if (now.width !== box.width || now.height !== box.height) sh.sizeT = setTimeout(() => { if (shelf === sh && !sh.open && !sh.wc.isDestroyed() && alive()) sh.view.setBounds(shelfBox(!splitting() && !sh.away)); }, 150);   // not on every step of a window resize
+      // while resting it already shows what opening will show ("back to reading", the open mark), so nothing changes before your eyes afterwards
+      const info = rest ? { has: !!(active && active.s.cur), id: active ? active.s.id : null } : null, sig = JSON.stringify(info);
+      if (sh.rest !== sig && sh.loaded) { sh.rest = sig; if (rest && active) sh.s.shelfFor = active.s; sh.wc.executeJavaScript(`window.nrShelf&&window.nrShelf.rest(${sig})`).catch(() => {}); }
+    } catch {}
+  }
   async function openShelf(t) {
     if (!alive() || !t || !tabs.includes(t) || !(t.s.cur || soloEmpty(t))) return;
     const sh = await ensureShelf();
     if (sh.open || !(await sh.ready) || !alive() || !tabs.includes(t)) return;
     sh.open = true; sh.hiding = false; sh.noPark = false; sh.target = t; sh.s.shelfFor = t.s;
-    clearTimeout(sh.safeT);
+    clearTimeout(sh.safeT); clearTimeout(sh.sizeT); sh.rest = null;
     sh.view.setBounds(shelfBox(true)); win.contentView.addChildView(sh.view); coverChrome(true);   // on top of everything, the one and only change to the window's views
     sh.wc.send('shelf:show', { has: !!t.s.cur, id: t.s.id });
     sh.wc.focus();
@@ -226,7 +254,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     if (!sh || !sh.open) return;
     clearTimeout(sh.safeT); coverChrome(false); sh.open = false; sh.hiding = false; sh.target = null; sh.s.shelfFor = null;
     const parked = sh.parked; sh.parked = null;
-    try { sh.view.setBounds(shelfBox(false)); } catch {}
+    placeShelf();
     const f = active && tabs.includes(active) ? active : null, wc = f && wcOf(f);
     if (wc) wc.focus();   // keys go back to the reader
     if (parked && tabs.includes(parked)) show(parked, false, true);   // the strip slides back in (viewIn); a tab that is no longer the open one just ends its park by itself
@@ -269,6 +297,8 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     if (!alive()) return;
     animate = animate && ANIM_MS > 0;
     stopAnim();
+    hideMenu();   // the window or the panes changed under an open menu
+    if (menu) try { menu.view.setBounds(menuBox(false)); } catch {}
     const { width, height } = win.getContentBounds();
     const side = splitting(), on = visiblePanes(), onIds = on.map((x) => x.id);
     const bars = true;   // the shared toolbar is the only toolbar: on screen with one PDF as with several (`side` is only about several panes: gaps, dividers, rounded corners)
@@ -281,10 +311,10 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     let top = 0;
     geo = null;
     {
-      const c = ensureChrome(); top = c.height;
+      const c = ensureChrome(), zen = lastZen = isZen(); top = zen ? 0 : c.height;
       const m = side ? INSET : 0;   // the panes keep their normal margins while one of them is raised to the full window: the others must not grow, shift or lose their rounded corners under it; one pane alone fills the window under the toolbar
       geo = T.layout(tree, { x: m, y: top, width: Math.max(0, width - 2 * m), height: Math.max(0, height - top - m) }, L.GAP);
-      c.view.setVisible(true);
+      c.view.setVisible(!zen);
       ensureDividers(geo.dividers.length);
     }
 
@@ -323,12 +353,23 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     }
 
     lastOn = onIds;
-    if (prewarm && !shelf && !shelfWarm) shelfWarm = setTimeout(() => { shelfWarm = 0; if (alive() && !shelf) ensureShelf().catch(() => {}); }, 2500);   // the Library page is loaded in the background once panes are side by side, so the first open does not wait for it
-    if (shelf && !shelf.wc.isDestroyed()) { try { shelf.view.setBounds(shelfBox(shelf.open, width, height)); if (shelf.open) win.contentView.addChildView(shelf.view); } catch {} }   // the Library view follows the window and stays on top while open
+    if (prewarm && !shelf && !shelfWarm) {
+      // Get the Library ready as soon as page 1 of the PDF (or the start shelf) is on screen: loading it earlier slows the PDF down. 3 s is only a fallback.
+      const began = Date.now(), ready = "!!document.querySelector('canvas.pdf.lt,canvas.pdf.dk,#home:not([hidden]) .card')";
+      const wait = async () => {
+        const wc = active && wcOf(active);
+        const ok = !!wc && !wc.isLoading() && await wc.executeJavaScript(ready).catch(() => false);
+        if (!alive() || shelf) return;
+        if (ok || Date.now() - began > 3000) ensureShelf().catch(() => {});
+        else shelfWarm = setTimeout(wait, 50);
+      };
+      shelfWarm = setTimeout(wait, 50);
+    }
+    placeShelf();
     for (const t of tabs) {
       const i = onIds.indexOf(t.id);
       const pr = t.gid && geo.rects[t.gid];
-      const info = { id: t.id, split: i >= 0, multi: side, active: t === active, x: pr ? Math.round(pr.x) : 0, y: pr ? Math.round(pr.y) : 0 };   // split: this page is on screen and hands its toolbar to the shared one (always, even alone); multi: there are several panes
+      const info = { id: t.id, split: i >= 0, multi: side, active: t === active, reading: readingOn() && !!t.s.cur, zen: lastZen, x: pr ? Math.round(pr.x) : 0, y: pr ? Math.round(pr.y) : 0 };   // split: this page is on screen and hands its toolbar to the shared one (always, even alone); multi: there are several panes
       const sig = JSON.stringify(info);
       if (t.paneSig !== sig) { t.paneSig = sig; const wc = wcOf(t); if (wc) wc.send('tabs:pane', info); }
     }
@@ -344,6 +385,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     const hold = from && from !== t && tabs.includes(from) && !from.lazy && wcOf(from) ? from : null;
     active = t;
     if (g) g.sel = t.id;
+    if (t.unseen) { t.unseen = false; if (t.s.cur) store.addRecent(t.s.cur).catch(() => {}); }   // a restored PDF counts as recent when you look at it, not when it is preloaded
     if (hold) { holds.add(hold); g.swap = ++swapSeq; }
     applyVisibility();
     if (hold) { try { win.contentView.addChildView(hold.view); } catch {} }
@@ -362,13 +404,17 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     }
     publish();
   }
+  const SWAP_MS = 120, PRELOAD_DELAY_MS = 2000, PRELOAD_GAP_MS = 300;
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   async function swapTo(t, hold, g, seq) {
     const wc = wcOf(t);
     try {
       if (!wc) return;
-      if (t.lazy) await Promise.race([Promise.resolve(loadLazy(t)).then(() => wc.executeJavaScript('window.nrTab.painted()')), pause(3000)]);   // load it underneath, then wait for its first picture
-      else await Promise.race([wc.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))'), pause(1200)]);   // it was hidden: let it paint now that it is shown
+      if (t.lazy) loadLazy(t);
+      if (t.loading) await Promise.race([t.loading, pause(3000)]);   // still loading underneath: wait for its first picture
+      // Already loaded: give it a moment to paint. A view covered by the old one may get no animation frames at all, so keep this short:
+      // waiting longer only leaves the old PDF on screen under the new tab's toolbar.
+      else await Promise.race([wc.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))'), pause(SWAP_MS)]);
     } catch {}
     if (!alive() || g.swap !== seq) return;   // a newer switch took over
     holds.delete(hold); g.swap = 0;
@@ -383,8 +429,29 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     t.lazy = false;
     const wc = wcOf(t);
     if (!wc) return;
-    if (t.s.cur) store.addRecent(t.s.cur).catch(() => {});
-    return wc.loadURL(pageUrl(t.s)).catch(() => {});
+    const job = wc.loadURL(pageUrl(t.s)).then(() => wc.executeJavaScript('window.nrTab.painted()')).catch(() => {});
+    // `loading` stays set until page 1 is painted; the time limit covers a page that never answers (a damaged PDF, a closed tab)
+    t.loading = Promise.race([job, pause(15000)]).then(() => { t.loading = null; });
+    return t.loading;
+  }
+  // Restored tabs are loaded one at a time once the window is up, so the first click on one does not have to wait for its PDF.
+  let preloadT = 0;
+  // Background loading competes with whatever the person is doing, so it waits until they have left the app alone for a moment.
+  const QUIET_MS = 2000, USE = new Set(['mouseDown', 'mouseWheel', 'keyDown', 'rawKeyDown', 'touchStart', 'gestureScrollBegin', 'gestureTap']);
+  let lastInput = 0;
+  const watchInput = (wc) => wc.on('input-event', (_e, i) => { if (USE.has(i.type)) lastInput = Date.now(); });
+  const quietIn = () => Math.max(0, lastInput + QUIET_MS - Date.now());
+  function preload(delay) {
+    if (!prewarm) return;
+    clearTimeout(preloadT);
+    preloadT = setTimeout(async () => {
+      if (!alive() || closing) return;
+      const t = tabs.find((x) => x.lazy);
+      if (!t) return;
+      if (quietIn()) return preload(quietIn());
+      await loadLazy(t);
+      preload(PRELOAD_GAP_MS);
+    }, delay);
   }
   // opts.group: the pane whose strip the new tab joins (default: the pane you are in). opts.place { anchor, zone }: a pane of its own beside the anchor's.
   async function add(file, opts = {}) {
@@ -393,7 +460,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     const s = server.newSession(win);
     const t = { id: s.token.slice(0, 12), s, view, wc: view.webContents, gid: null };
     tabs.push(t);
-    if (opts.lazy) t.lazy = true;
+    if (opts.lazy) t.lazy = t.unseen = true;
     // A new pane appears when its page is ready, not before: until then it waits off-screen (still painting), so nobody watches an empty box while the page loads.
     const deferred = !!opts.place && !opts.lazy;
     let ownPane = deferred ? false : seat(t, opts.place, opts.group);
@@ -404,6 +471,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     layout();
     wirePage(wc, win);
     wc.on('before-input-event', keys);
+    watchInput(wc);
     wc.on('focus', () => { const g = grp(t.gid); if (active !== t && splitting() && g && g.sel === t.id) { active = t; publish(); layout(); } });   // the pane you click owns the toolbar
     wc.on('did-finish-load', () => { t.paneSig = ''; layout(); });
     wc.on('will-prevent-unload', (e) => {
@@ -423,7 +491,6 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     if (deferred) ownPane = seat(t, opts.place, opts.group);   // now it takes its place
     win.contentView.addChildView(view);   // raise it above the others
     activate(t, ownPane);
-    wc.executeJavaScript('window.nrTab.enter()').catch(() => {});
     return t;
   }
   function removed(t) {
@@ -545,7 +612,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
       win.show(); win.focus();
       if (!file) { if (!tabs.length) await add(null); return; }
       const hit = settings().tabAlwaysNew !== true && tabs.find((t) => same(t.s.cur, file));
-      if (hit) return arrive(hit);
+      if (hit) { closeShelf(); return arrive(hit); }   // the bookshelf goes first, or it stays on top of the tab we switch to
       const empty = active && !active.s.cur ? active : null;
       closeShelf();
       await add(file);
@@ -555,11 +622,23 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
   }
   async function createWindow(o = {}) {
     closing = false; tabs = []; active = null; geo = null; chrome = null; overlay = null; dividers.length = 0; drag = null; tdrag = null; hint = null;
-    groups.clear(); gseq = 0; lastOn = []; shelf = null;
+    groups.clear(); gseq = 0; lastOn = []; shelf = null; menu = null;
     tree = T.leaf(newGroup().id);   // one pane to begin with
     win = new BrowserWindow(o.bounds ? { ...windowOptions, ...o.bounds } : windowOptions);
     win.on('closed', () => { if (opts.onClosed) opts.onClosed(); });
     win.on('resize', layout);
+    // A Library resting under the page is taken away while the window is minimized, and put back once the window is up and drawn again.
+    let backT = 0;
+    win.on('minimize', () => { clearTimeout(backT); if (shelf) { shelf.away = true; placeShelf(); } });
+    win.on('restore', () => {
+      clearTimeout(backT);
+      backT = setTimeout(() => {
+        if (!alive()) return;
+        if (shelf) shelf.away = false;
+        layout();
+        for (const wc of [chromeAlive() ? chrome.wc : null, ...tabs.map(wcOf)]) if (wc) wc.invalidate();
+      }, 400);
+    });
     used = Date.now(); win.on('focus', () => { used = Date.now(); });
     win.on('maximize', publish); win.on('unmaximize', publish);
     win.on('page-title-updated', (e) => e.preventDefault());
@@ -580,7 +659,9 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     if (files.length) {
       await createWindow();
       for (const f of files) await add(f, { lazy: true });
-      activate(tabs.find((t) => same(t.s.cur, last.active)) || tabs[0]);   // loads only this one
+      preload(PRELOAD_DELAY_MS);
+      const saved = tabs[last.index];   // the same PDF can be open twice: the position says which copy it was
+      activate((saved && same(saved.s.cur, last.active) ? saved : tabs.find((t) => same(t.s.cur, last.active))) || tabs[0]);   // loads only this one
     }
     if (file || !files.length) await open(file);
   }
@@ -632,6 +713,61 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     if (m.focus) wc.focus();   // keys (arrows, Ctrl+S, ...) keep going to the PDF, not to the toolbar
   });
   ipcMain.on('chrome:focus', (e) => { if (chromeAlive() && e.sender === chrome.wc) { const wc = wcOf(active); if (wc) wc.focus(); } });
+  // ---- the shared toolbar's menus (⋯, colours, tools) ----------------------------------------------------------------
+  // They drop below the toolbar's own strip, so they are a view of their own: see-through, window-sized, loaded once and kept parked outside the window.
+  // Opening one only draws the menu and then slides that view in. Nothing on screen is resized, re-ordered or repainted for it, so nothing can flicker.
+  const menuBox = (open) => { const b = win.getContentBounds(); return { x: open ? 0 : -20000, y: 0, width: b.width, height: b.height }; };
+  const fromMenu = (e) => !!menu && e.sender === menu.wc;
+  const fromChrome = (e) => chromeAlive() && e.sender === chrome.wc;
+  function ensureMenu() {
+    if (menu && !menu.wc.isDestroyed()) return menu;
+    const view = new WebContentsView({ webPreferences: windowOptions.webPreferences });
+    view.setBackgroundColor('#00000000');
+    const wc = view.webContents, m = { view, wc, loaded: false, want: null, open: false };
+    menu = m;
+    view.setBounds(menuBox(false));
+    win.contentView.addChildView(view);
+    wirePage(wc, win);
+    wc.on('before-input-event', keys);
+    watchInput(wc);
+    wc.on('destroyed', () => { if (menu === m) menu = null; });
+    wc.on('did-finish-load', () => { m.loaded = true; if (m.want) wc.send('menu:render', m.want); });
+    wc.loadURL(`${origin()}/menu.html`).catch(() => {});
+    return m;
+  }
+  function hideMenu() {
+    const m = menu;
+    if (!m) return;
+    m.want = null;
+    if (!m.open) return;
+    m.open = false;
+    try { m.view.setBounds(menuBox(false)); m.wc.send('menu:clear'); } catch {}
+    if (!shelf || !shelf.open) coverChrome(false);
+    if (chromeAlive()) chrome.wc.send('menu:closed');
+  }
+  ipcMain.on('menu:warm', (e) => { if (fromChrome(e) && alive()) ensureMenu(); });
+  ipcMain.on('menu:show', (e, data) => {
+    if (!fromChrome(e) || !alive() || !data || typeof data !== 'object') return;
+    const m = ensureMenu();
+    m.want = data;
+    if (m.loaded) m.wc.send('menu:render', data);
+  });
+  ipcMain.on('menu:hide', (e) => { if (fromChrome(e)) hideMenu(); });
+  ipcMain.on('menu:ready', (e) => {   // the menu is drawn: bring it in
+    if (!fromMenu(e) || !alive() || !menu.want || menu.open) return;
+    menu.open = true;
+    win.contentView.addChildView(menu.view);   // above the panes, while still parked outside the window
+    menu.view.setBounds(menuBox(true));
+    coverChrome(true);   // the toolbar's drag areas underneath would swallow clicks meant to close the menu
+    menu.wc.focus();
+  });
+  ipcMain.on('menu:event', (e, msg) => { if (fromMenu(e) && chromeAlive()) chrome.wc.send('menu:event', msg); });
+  ipcMain.on('menu:dismiss', (e, focusPane) => {
+    if (!fromMenu(e)) return;
+    hideMenu();
+    const wc = focusPane && active ? wcOf(active) : null; if (wc) wc.focus();
+  });
+
   ipcMain.on('chrome:height', (e, h) => {
     if (!chromeAlive() || e.sender !== chrome.wc) return;
     const v = Math.max(30, Math.min(160, Math.round(+h) || 0));
@@ -704,7 +840,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     const rs = paneRects();
     for (const gid of Object.keys(rs)) { const r = rs[gid]; if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) { d.target = gid; rect = r; break; } }
     if (inside && rect) {
-      const sh = Math.min(STRIP_H, rect.height);
+      const sh = Math.min(settings().tabsSmall === true ? 30 : STRIP_H, rect.height);
       const strip = { x: rect.x, y: rect.y, width: rect.width, height: sh };
       const body = { x: rect.x, y: rect.y + sh, width: rect.width, height: Math.max(0, rect.height - sh) };
       if (y < body.y) {
@@ -842,11 +978,22 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     await shared.spawn(file, at ? { x: Math.round(at.x - 140), y: Math.round(at.y - 16), width: b.width, height: b.height } : cascade());
     return true;
   }
+  // A second view of the same PDF, right after the tab it was made from.
+  async function duplicate(t) {
+    if (!t || !tabs.includes(t) || !t.s.cur) return;
+    const copy = await add(t.s.cur, { group: t.gid });
+    if (copy && tabs.includes(copy) && tabs.includes(t) && copy.gid === t.gid) moveTab(copy, t.gid, grp(t.gid).tabs.indexOf(t.id) + 1);
+  }
+  // several views of one PDF: the main process passes the editing turn and "this was saved" between their pages
+  const pageFor = (s) => wcOf(tabs.find((t) => t.s === s && !t.lazy));
+  function refreshViews(s) {
+    for (const t of tabs) if (t.s !== s && !t.lazy && same(t.s.cur, s.cur)) run(t, 'window.nrTab&&window.nrTab.refresh&&window.nrTab.refresh()');
+  }
   function reveal(file) {   // this window already has the file: bring it up
     const t = tabs.find((x) => same(x.s.cur, file));
     if (!t || !alive()) return false;
     if (win.isMinimized()) win.restore();
-    win.show(); win.focus(); arrive(t);
+    win.show(); win.focus(); closeShelf(); arrive(t);
     return true;
   }
   ipcMain.on('tabs:menu', (e, tid) => {   // right-click on a tab: what Obsidian's tab menu offers
@@ -854,6 +1001,9 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
     const t = byId(tid); if (!t) return;
     const mates = tabsOf(grp(t.gid));
     Menu.buildFromTemplate([
+      { label: 'Duplicate tab', enabled: !!t.s.cur, click: () => duplicate(t).catch((err) => console.error(err)) },
+      { label: 'Duplicate in new window', enabled: !!t.s.cur, click: () => shared.spawn(t.s.cur, cascade()).catch((err) => console.error(err)) },
+      { type: 'separator' },
       { label: 'Split right', enabled: canSplit(t, t.gid), click: () => splitTab(t, t.gid, 'right') },
       { label: 'Split down', enabled: canSplit(t, t.gid), click: () => splitTab(t, t.gid, 'bottom') },
       { label: 'Open in new window', enabled: tabs.length > 1 && !!t.s.cur, click: () => toNewWindow(t, null).catch(() => {}) },
@@ -864,13 +1014,9 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
   });
   ipcMain.on('tabs:new', (e) => { const t = tabs.find((x) => x.wc === e.sender); newTab(t); });   // the + in a pane's strip: a tab in that pane
   // Side by side, the Library opened over a PDF with the button covers the whole window (the shared toolbar and dividers step aside), and the panes come back when it closes.
+  ipcMain.on('zen:toggle', (e) => { if (!tabs.some((x) => x.wc === e.sender)) return; peek = !peek; layout(); });
   ipcMain.on('shelf:open', (e) => { const t = tabs.find((x) => x.wc === e.sender); if (t) openShelf(t).catch(() => {}); });
   // Back to the PDF that was already open in that pane: its tab strip steps out of sight as the shelf starts to leave and slides back to its place once it has gone.
-  ipcMain.on('shelf:leaving', (e) => {
-    const sh = shelf, t = sh && e.sender === sh.wc ? sh.target : null;
-    if (!t || sh.noPark || !tabs.includes(t) || active !== t) return;   // another tab takes over (or is about to): it does its own slide
-    sh.parked = t; run(t, 'window.nrTab&&window.nrTab.park&&window.nrTab.park()');
-  });
   ipcMain.on('settings:open', (e, at) => { const t = tabs.find((x) => x.wc === e.sender); if (t) openSettings(t, at).catch(() => {}); });
   ipcMain.on('settings:saved', (e) => { if (shelf && e.sender === shelf.wc) for (const t of tabs) { const wc = wcOf(t); if (wc) wc.send('settings:changed'); } });
   ipcMain.on('shelf:closed', (e) => { if (shelf && e.sender === shelf.wc) finishShelf(); });
@@ -879,10 +1025,12 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
   ipcMain.on('tabs:select', (_e, id) => activate(tabs.find((t) => t.id === id)));
   ipcMain.on('tabs:close', (_e, id) => closeTab(tabs.find((t) => t.id === id)));
 
-  return Object.assign(self, { handlers, start, open, route, reveal, toNewWindow, window: () => win,
+  return Object.assign(self, { handlers, start, relayout: () => { if (!readingOn()) peek = false; layout(); }, open, route, reveal, toNewWindow, window: () => win,
     covers, dragOver, dragLeave, dropAt, accept, usedAt: () => used,
     begin: async (file, bounds) => { await createWindow({ bounds }); await add(file); },
-    owns: (wc) => !!wc && (tabs.some((t) => t.wc === wc) || (chromeAlive() && chrome.wc === wc) || dividers.some((d) => d.wc === wc) || (!!overlay && overlay.wc === wc) || (!!shelf && shelf.wc === wc)),
+    owns: (wc) => !!wc && (tabs.some((t) => t.wc === wc) || (chromeAlive() && chrome.wc === wc) || dividers.some((d) => d.wc === wc) || (!!overlay && overlay.wc === wc) || (!!shelf && shelf.wc === wc) || (!!menu && menu.wc === wc)),
+    pageFor, refreshViews,
+    libraryChanged: () => { for (const wc of [shelf && !shelf.wc.isDestroyed() ? shelf.wc : null, ...tabs.map(wcOf)]) if (wc) wc.send('library:changed'); },
     hasSession: (s) => tabs.some((t) => t.s === s) || (!!shelf && shelf.s === s),
     shelfDone: () => { if (shelf) { clearTimeout(shelf.safeT); shelf.safeT = setTimeout(closeShelf, 400); } },
     clearHint: () => { hint = null; } });
@@ -901,6 +1049,15 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
       return own.route(s, file, wait);
     },
     window: () => primary.window(),
+    async handOver(s) {   // ask the page that is editing to save and become view only
+      const wc = workspaces.map((w) => w.pageFor(s)).find(Boolean);
+      if (!wc) return false;
+      const yielded = wc.executeJavaScript('window.nrTab&&window.nrTab.yield?window.nrTab.yield():false').catch(() => false);
+      return (await Promise.race([yielded, new Promise((r) => setTimeout(() => r(false), 10000))])) === true;
+    },
+    saved: (s) => workspaces.forEach((w) => w.refreshViews(s)),
+    libraryChanged: () => workspaces.forEach((w) => w.libraryChanged()),
+    relayout: () => workspaces.forEach((w) => w.relayout()),
     windowOf: (wc) => { const w = workspaces.find((x) => x.owns(wc)); return w ? w.window() : null; },
     windowFor: (s) => { const w = workspaces.find((x) => x.hasSession(s)); return w ? w.window() : null; },
   };

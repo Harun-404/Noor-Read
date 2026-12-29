@@ -57,7 +57,10 @@ test.describe('Noor Read smoke test', () => {
     });
 
     try {
-      const win = await electronApp.firstWindow();
+      // the first page to appear can be the shared toolbar: wait for the tab's own page
+      await electronApp.firstWindow();
+      await expect.poll(() => electronApp.windows().some((p) => /[?&]split=1/.test(p.url()))).toBe(true);
+      const win = electronApp.windows().find((p) => /[?&]split=1/.test(p.url()));
       await win.waitForLoadState('domcontentloaded');
 
       // The page is up and has finished load()ing this PDF once the status

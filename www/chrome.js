@@ -61,8 +61,11 @@
       for (const id of Object.keys(r.vals || {})) { const i = document.getElementById(id); if (i && !busy(i) && i.value !== r.vals[id]) i.value = r.vals[id]; }
     }
     bar.classList.toggle('dim', !!s.home);
-    got = true; moveInd(); fit();
+    if (!got) toolmenu.warm();   // load the menu view ahead of the first click
+    got = true; folder.update(); moveInd(); fit();
   }
+  // which buttons are folded away, and the little menus that hold them (toolbar.js)
+  const folder = window.toolbarFold(bar, (node, msg) => { const a = addr(node); if (a) splitbar.relay({ ...msg, ...a }); });
   splitbar.onSnap(render);
   const tools = $('#tools'); if (tools) new ResizeObserver(moveInd).observe(tools);
 
@@ -73,7 +76,7 @@
     const h = bar.offsetParent ? Math.ceil(bar.getBoundingClientRect().bottom) : 36;
     if (h !== sentH) { sentH = h; splitbar.height(h); }
   }
-  new ResizeObserver(fit).observe(bar); addEventListener('resize', fit); fit();
+  new ResizeObserver(fit).observe(bar); addEventListener('resize', () => { folder.resize(); moveInd(); fit(); }); fit();
 
   /* ---- send what you do back to the pane ---- */
   const rootOf = (n) => (n.closest && n.closest('#bar') ? 'bar' : null);
@@ -87,6 +90,7 @@
   const isField = (n) => n.tagName === 'INPUT' && (n.type === 'range' || n.type === 'text' || n.type === 'search' || n.type === 'number' || n.type === 'color');
   document.addEventListener('click', (e) => {
     const a = isField(e.target) ? null : addr(e.target); if (!a) return;
+    if (folder.toggle(e.target)) return;   // ⋯, colour dot, tools: opens a menu here, nothing to send to the pane
     const tone = e.target.closest('#toneBtn, #gear');   // their panels open under this button: say where it is
     splitbar.relay({ t: 'click', ...a, ...mods(e), ...(tone && { x: tone.getBoundingClientRect().right, y: tone.getBoundingClientRect().bottom }), focus: true });
   });

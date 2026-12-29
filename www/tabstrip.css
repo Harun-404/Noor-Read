@@ -77,7 +77,24 @@ body.split:not(.multi) #strip{justify-content:center}
 #shelfMain{padding-top:0}
 #shelfBar{padding-top:20px;-webkit-app-region:drag}
 #shelfBar>*{-webkit-app-region:no-drag}
+/* Where this page draws the window buttons (not side by side), the Library's top row shares their centre line, 24px down:
+ the row is 7px + half of its 34px controls, and the buttons are 48px tall while the Library is open. */
+body:not(.split) #shelfBar{padding-top:7px}
+body:not(.split) #shelfTitle{min-height:34px}   /* also when the title wraps onto a row of its own (narrow window) */
+body:not(.split):has(#home:not([hidden])) :is(#winctl,.wcBtn){height:48px}
 body.split:not(.multi) #strip{-webkit-app-region:drag}
 body.split.inHome #strip{-webkit-app-region:no-drag}
 /* Under the Library view nothing may drag the window: it would swallow the clicks of the view above. */
 html.covered,html.covered *{-webkit-app-region:no-drag!important}
+
+/* ---------- small tabs (Settings > Tab size): independent of the small toolbar (body.tb-small) ---------- */
+body.tabs-small #strip{font-size:11px}
+body.tabs-small:not(.split) #strip{height:28px}
+body.tabs-small .tab{flex-basis:160px;width:160px;height:22px;border-radius:7px}
+body.tabs-small .tab span{padding-left:8px}
+body.tabs-small .tab button{width:16px;height:16px;margin-right:3px;font-size:10px}
+body.tabs-small #tabAdd{width:22px;height:22px;font-size:15px}
+body.split.tabs-small{padding-top:30px}
+body.split.tabs-small #strip{height:30px}
+body.split.tabs-small .tab{flex-basis:145px;width:145px;height:23px;border-radius:7px 7px 0 0}
+body.split.tabs-small #tabAdd{width:21px;height:21px;border-radius:6px}

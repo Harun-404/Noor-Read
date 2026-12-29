@@ -1,6 +1,8 @@
 # 🌙 Noor Read
 
-### A modern PDF reading experience for Windows.
+### A modern PDF reading experience.
+
+![Noor Read](docs/screenshots/hero.png)
 
 A desktop PDF reader that makes reading, annotating and organizing your PDFs more comfortable.
 
@@ -16,6 +18,20 @@ A desktop PDF reader that makes reading, annotating and organizing your PDFs mor
 - Tabs and split view
 - Library with reading progress and a reading-activity log
 - Word definitions from Cambridge Dictionary or Vocabulary.com
+
+## Screenshots
+
+![Highlighting](docs/screenshots/highlight.png)
+
+![Dark reading mode](docs/screenshots/dark.png)
+
+![Word definitions](docs/screenshots/definition.png)
+
+![Saved words](docs/screenshots/words.png)
+
+![Split view](docs/screenshots/split.png)
+
+![Library](docs/screenshots/library.png)
 
 ## Installation
 

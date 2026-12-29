@@ -8,6 +8,8 @@ const crypto = require('crypto');
 const { idOf, sleep, Mutex } = require('./util');
 const { swapFile } = require('./files');
 
+const { createWords } = require('./words');
+
 function createStore(appData) {
   const p = {
     appData,
@@ -20,14 +22,19 @@ function createStore(appData) {
     guide: path.join(appData, 'guide-dismissed.json'),
     reading: path.join(appData, 'reading.json'),
     defcache: path.join(appData, 'defcache.json'),
+    words: path.join(appData, 'words.json'),
     logs: path.join(appData, 'logs'),
   };
   const libMutex = new Mutex();
 
+  // told after the library, the settings, the reading log or a cover changes, so an out-of-sight bookshelf can keep itself current
+  let notify = null;
+  const onChange = (fn) => { notify = fn; };
+  const touched = () => { try { notify?.(); } catch {} };
   async function atomicWrite(dest, data) {
     await fsp.mkdir(path.dirname(dest), { recursive: true });
     const tmp = `${dest}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try { await fsp.writeFile(tmp, data); await swapFile(tmp, dest); }
+    try { await fsp.writeFile(tmp, data); await swapFile(tmp, dest); if (dest === p.lib || dest === p.settings || dest === p.reading) touched(); }
     finally { try { if (fs.existsSync(tmp)) await fsp.unlink(tmp); } catch {} }
   }
 
@@ -83,6 +90,24 @@ function createStore(appData) {
       }
       await writeLib(items);
     }).catch(() => {});
+  }
+  // Several PDFs dropped at once: put them on the shelf without opening them (opened: 0, count: 0). One write for the whole batch.
+  // Resolves to { added, already }, or null when the library could not be read or written.
+  function addBooks(files) {
+    return libMutex.run(async () => {
+      const { ok, items } = await readLib(); if (!ok) return null;
+      let guest = false; try { guest = JSON.parse(await fsp.readFile(p.settings, 'utf8')).trackNew === false; } catch {}
+      const have = new Set(items.map((x) => String(x.id))), now = Date.now();
+      let added = 0, already = 0;
+      for (const file of files) {
+        const id = idOf(file);
+        if (have.has(id)) { already++; continue; }
+        have.add(id); added++;
+        items.push({ id, path: file, name: path.basename(file), opened: 0, added: now, count: 0, tags: [], guest });
+      }
+      if (added) await writeLib(items);
+      return { added, already };
+    }).catch(() => null);
   }
   // Disk checks for the shelf are asynchronous and run in small parallel batches. They used to be statSync calls (two per book) made on Electron's main
   // thread every time the shelf was listed: a big library, or one book on a slow / disconnected drive, froze the whole app while they ran.
@@ -243,7 +268,9 @@ function createStore(appData) {
     await fsp.mkdir(appData, { recursive: true });
   }
 
-  return { paths: p, readReading, readingOp, cleanReading, setProgress, getProgress, setTags, setStatus, setGuest, isGuest, setOrder, forgetMany, forgetMissing, relocate, getSavedRevision, setSavedRevision, readLib, addRecent, libJson, findLibPath, forget, clearLibrary, readSettings, readSettingsObject, writeSettings, patchSettings, guideDismissed, dismissGuide, clearAll, atomicWrite };
+  const words = createWords({ file: p.words, atomicWrite });
+
+  return { words, paths: p, onChange, touched, addBooks, readReading, readingOp, cleanReading, setProgress, getProgress, setTags, setStatus, setGuest, isGuest, setOrder, forgetMany, forgetMissing, relocate, getSavedRevision, setSavedRevision, readLib, addRecent, libJson, findLibPath, forget, clearLibrary, readSettings, readSettingsObject, writeSettings, patchSettings, guideDismissed, dismissGuide, clearAll, atomicWrite };
 }
 
 module.exports = { createStore };

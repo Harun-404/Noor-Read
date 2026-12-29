@@ -1,7 +1,7 @@
 {
   "name": "noor-read",
   "productName": "Noor Read",
-  "version": "5.13.2",
+  "version": "6.0.0",
   "description": "PDF reader for Windows: highlight, pen, text notes, dark reading mode, autosave.",
   "main": "main.js",
   "author": "Noor Read",

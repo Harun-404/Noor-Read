@@ -131,7 +131,7 @@ test('only the tab strips may drive a drag', async () => {
 test('the right-click menu of a tab has Obsidian\'s entries', async () => {
   ipc['tabs:menu']({ sender: wc(1) }, id(1));
   const labels = electron.lastMenu.filter((m) => m.label).map((m) => m.label);
-  assert.deepEqual(labels, ['Split right', 'Split down', 'Open in new window', 'Close tab', 'Close other tabs']);
+  assert.deepEqual(labels, ['Duplicate tab', 'Duplicate in new window', 'Split right', 'Split down', 'Open in new window', 'Close tab', 'Close other tabs']);
   const right = electron.lastMenu.find((m) => m.label === 'Split right');
   assert.equal(right.enabled, true);
   right.click(); await sleep(300);

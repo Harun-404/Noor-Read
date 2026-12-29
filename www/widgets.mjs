@@ -10,7 +10,7 @@
 // windows never overwrite each other. Pages are auto-counted while reading (can be switched off): a page counts once you have stayed on it
 // for DWELL seconds, and each page of each book counts once per day.
 import { askDelete } from './confirm.mjs';
-import { fillOf, dayKey, addDays, weekOf, streakOf, streakTone, levelOf, heatGrid, schemeOf, SCHEMES, TONE_COLORS, MONTHS, WEEKDAYS, prettyDay, BASE, MINSZ, fitScale, pctOf, pctRange, sizeFromPct, arrange, makeRoom, align, flowRows, WEIGHT } from './widgets-logic.mjs';
+import { fillOf, dayKey, weekOf, streakOf, streakTone, levelOf, heatGrid, schemeOf, SCHEMES, TONE_COLORS, MONTHS, WEEKDAYS, prettyDay, BASE, MINSZ, fitScale, pctOf, pctRange, sizeFromPct, arrange, makeRoom, align, flowRows, WEIGHT, defaultLayout } from './widgets-logic.mjs';
 
 const DWELL = 8;   // seconds on a page before it counts as read
 const CATALOG = [
@@ -59,11 +59,16 @@ export function initWidgets({ $, call, cfg, saveCfg, status, dbg, pullCfg = asyn
     } catch { return false; }
   }
   async function refresh() { await pullCfg(); await loadLog(); render(); }
+  async function update() {   // as refresh, but nothing is laid out again unless the settings or the log really changed
+    if (editing) return;
+    const a = await pullCfg(), b = await loadLog();
+    if (a || b) render();
+  }
   let beat = 0;
   async function sync5() {
     if (editing) return;
     const a = await pullCfg(), b = inUse() && !area.hidden && area.clientWidth ? await loadLog() : false;
-    if (a || b) render(true);
+    if (a || b) render();
   }
 
   /* ---------- auto count: called once a second ---------- */
@@ -207,7 +212,7 @@ ${CATALOG.map(w => add(w.id, w.title)).join('')}${add('cont', 'Back to reading')
       if (await op({ set: { day, pages: clampN(raw, 0, 99999, 0) } })) { status(`${prettyDay(day)}: ${clampN(raw, 0, 99999, 0)} pages`, 'ok'); $('#wdPages').value = ''; render(true); }
       return;
     }
-    if (t.id === 'wdTidy') { tidy(); status('Widgets put back in a tidy row', 'ok'); }
+    if (t.id === 'wdTidy') { tidy(); status('Default layout restored', 'ok'); }
   });
   panel.addEventListener('change', e => {
     const t = e.target;
@@ -428,7 +433,7 @@ ${CATALOG.map(w => add(w.id, w.title)).join('')}${add('cont', 'Back to reading')
     return r.pct;
   }
   function syncSizeUI() { tools(); }
-  function tidy() { cfg.wdLayout = {}; cfg.wdBlocks = {}; saveCfg(); render(true); syncSizeUI(); placeBlocks(); }   // every widget back to its normal size, in a tidy row at the top
+  function tidy() { const d = defaultLayout(); Object.assign(cfg, { wdLayout: d.wdLayout, wdBlocks: d.wdBlocks }); saveCfg(); render(true); syncSizeUI(); placeBlocks(); }   // every widget back to its normal size, in a tidy row at the top
 
   /* ---- dragging and resizing: drag a widget by its title (or any empty part of it), drag an edge or corner to resize ---- */
   let gesture = null;
@@ -697,7 +702,7 @@ ${CATALOG.map(w => add(w.id, w.title)).join('')}${add('cont', 'Back to reading')
   setInterval(tick, 1000);
 
   return {
-    render, refresh, closePop, clearLog, tidy, layoutBlocks: () => render(),
+    render, refresh, update, closePop, clearLog, tidy, layoutBlocks: () => render(),
     sync() { if (!editing) panel.hidden = true; render(true); if (inUse() && !loaded) refresh(); },
   };
 }

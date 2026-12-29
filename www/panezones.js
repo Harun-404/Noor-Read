@@ -11,7 +11,7 @@
     + '#paneZone[hidden]{display:none}';
   document.head.append(style);
   let box = null, cur = null;
-  const top = () => 36;   // below this pane's tab strip
+  const top = () => (document.body.classList.contains('tabs-small') ? 30 : 36);   // below this pane's tab strip
   // Which side the pointer is nearest to. edgeOnly (the bookshelf, where covers and the sidebar are drop targets too): only near the outer edge.
   function zone(e, edgeOnly) {
     const t = top(), w = innerWidth, h = innerHeight - t, x = e.clientX, y = e.clientY - t;

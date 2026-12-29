@@ -656,6 +656,32 @@ async function decodePrivateJsonStream(stream, maxBytes, label, PDFLib) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
 }
 
+// The old Noor Read format keeps the clean source PDF (PVOrig) and the annotations (PVItems) inside the file.
+async function unpackLegacy(origStream, itemsStream, maxOrigBytes, maxJsonBytes, PDFLib) {
+  const filter = origStream.dict.lookup(PDFLib.PDFName.of('Filter'))?.toString() || '';
+  const inner = await decodeBoundedStream(origStream.contents, filter, maxOrigBytes, 'embedded source PDF');
+  if (inner.length < 5 || toLatin1(inner.subarray(0, 5)) !== '%PDF-') throw new Error('invalid embedded source PDF');
+  const checked = sanitizeAnnotations(await decodePrivateJsonStream(itemsStream, maxJsonBytes, 'annotation metadata', PDFLib));
+  let innerEnc = false, innerIndex = null;
+  try {
+    innerIndex = await openPdfIndex(inner, PDFLib);
+    innerEnc = !!innerIndex.encryptRef;
+  } catch {
+    try { innerEnc = !!(await PDFLib.PDFDocument.load(inner, { ignoreEncryption: true })).isEncrypted; } catch {}
+  }
+  return {
+    packed: true,
+    format: 'legacy',
+    bytes: inner,
+    items: checked.items,
+    rejectedAnnotations: checked.rejected,
+    enc: innerEnc,
+    needsMigration: true,
+    canIncremental: !!innerIndex && !innerEnc,
+    index: innerIndex,
+  };
+}
+
 export async function unpackPdfForReader(fileBytes, externalChanged, PDFLib, opts = {}) {
   const maxOrigBytes = opts.maxOrigBytes || 512 * 1024 * 1024;
   const maxJsonBytes = opts.maxJsonBytes || ANNOTATION_LIMITS.maxJsonBytes;
@@ -673,29 +699,7 @@ export async function unpackPdfForReader(fileBytes, externalChanged, PDFLib, opt
       const o = d0.catalog.lookup(N('PVOrig'));
       const j = d0.catalog.lookup(N('PVItems'));
       if (o && j) {
-        const inner = await decodeBoundedStream(o.contents, o.dict.lookup(N('Filter'))?.toString() || '', maxOrigBytes, 'embedded source PDF');
-        if (inner.length < 5 || toLatin1(inner.subarray(0, 5)) !== '%PDF-') throw new Error('invalid embedded source PDF');
-        const parsed = await decodePrivateJsonStream(j, maxJsonBytes, 'annotation metadata', PDFLib);
-        const checked = sanitizeAnnotations(parsed);
-        let innerEnc = false;
-        let innerIndex = null;
-        try {
-          innerIndex = await openPdfIndex(inner, PDFLib);
-          innerEnc = !!innerIndex.encryptRef;
-        } catch {
-          try { innerEnc = !!(await PDFLib.PDFDocument.load(inner, { ignoreEncryption: true })).isEncrypted; } catch {}
-        }
-        return {
-          packed: true,
-          format: 'legacy',
-          bytes: inner,
-          items: checked.items,
-          rejectedAnnotations: checked.rejected,
-          enc: innerEnc,
-          needsMigration: true,
-          canIncremental: !!innerIndex && !innerEnc,
-          index: innerIndex,
-        };
+        return await unpackLegacy(o, j, maxOrigBytes, maxJsonBytes, PDFLib);
       }
       return { packed: false, enc: false, canIncremental: false };
     } catch (fallbackErr) {
@@ -777,32 +781,7 @@ export async function unpackPdfForReader(fileBytes, externalChanged, PDFLib, opt
       const origStream = await index.resolve(pvOrigRef);
       const itemsStream = await index.resolve(pvItemsRef);
       if (!(origStream instanceof PDFLib.PDFRawStream)) throw new Error('PVOrig is not a stream');
-      const filterVal = origStream.dict.lookup(N('Filter'));
-      const inner = await decodeBoundedStream(origStream.contents, filterVal ? filterVal.toString() : '', maxOrigBytes, 'embedded source PDF');
-      if (inner.length < 5 || toLatin1(inner.subarray(0, 5)) !== '%PDF-') throw new Error('invalid embedded source PDF');
-      const parsedItems = await decodePrivateJsonStream(itemsStream, maxJsonBytes, 'annotation metadata', PDFLib);
-      const checked = sanitizeAnnotations(parsedItems);
-
-      let innerEnc = false;
-      let innerIndex = null;
-      try {
-        innerIndex = await openPdfIndex(inner, PDFLib);
-        innerEnc = !!innerIndex.encryptRef;
-      } catch {
-        try { innerEnc = !!(await PDFLib.PDFDocument.load(inner, { ignoreEncryption: true })).isEncrypted; } catch {}
-      }
-
-      return {
-        packed: true,
-        format: 'legacy',
-        bytes: inner,
-        items: checked.items,
-        rejectedAnnotations: checked.rejected,
-        enc: innerEnc,
-        needsMigration: true,
-        canIncremental: !!innerIndex && !innerEnc,
-        index: innerIndex,
-      };
+      return await unpackLegacy(origStream, itemsStream, maxOrigBytes, maxJsonBytes, PDFLib);
     }
 
     return { packed: false, format: 'plain', enc: false, canIncremental: true, index };
@@ -812,7 +791,7 @@ export async function unpackPdfForReader(fileBytes, externalChanged, PDFLib, opt
   }
 }
 
-function pageMapFromBox(b, rot) {
+export function pageMapFromBox(b, rot) {
   const f = rot === 90 ? (x, y) => [b.x + y, b.y + x]
     : rot === 180 ? (x, y) => [b.x + b.width - x, b.y + y]
     : rot === 270 ? (x, y) => [b.x + b.width - y, b.y + b.height - x]
@@ -825,6 +804,14 @@ const fmtNum = n => {
   const s = n.toFixed(3);
   return s.indexOf('.') >= 0 ? s.replace(/\.?0+$/, '') || '0' : s;
 };
+
+// Content-stream operators for one freehand stroke (pen or highlighter). A single point gets a 0.01 pt tail so it still shows.
+function strokeOps(it, f, gs = '') {
+  const [r, g, b] = hexToRgb(it.c), [first, ...rest] = it.p;
+  const at = ([x, y], dx = 0) => f(x + dx, y).map(fmtNum).join(' ');
+  const lines = rest.length ? rest.map(pt => at(pt)) : [at(first, 0.01)];
+  return `q\n${gs}${r} ${g} ${b} RG\n${fmtNum(it.w)} w\n1 J\n1 j\n${at(first)} m\n${lines.map(l => l + ' l\n').join('')}S\nQ\n`;
+}
 
 function uniqueDictKey(dict, prefix, startSeq = 0) {
   const N = dict.context.obj ? dict.constructor.name : null;
@@ -1172,21 +1159,7 @@ export class IncrementalPdfSession {
           }
           ops += 'f\nQ\n';
         } else if (it.t === 'hl' || it.t === 'mk') {
-          const [r, g, b] = hexToRgb(it.c);
-          ops += `q\n/${gsName} gs\n${r} ${g} ${b} RG\n${fmtNum(it.w)} w\n1 J\n1 j\n`;
-          const pts = it.p;
-          const [x0, y0] = f(pts[0][0], pts[0][1]);
-          ops += `${fmtNum(x0)} ${fmtNum(y0)} m\n`;
-          if (pts.length === 1) {
-            const [x1, y1] = f(pts[0][0] + 0.01, pts[0][1]);
-            ops += `${fmtNum(x1)} ${fmtNum(y1)} l\n`;
-          } else {
-            for (let i = 1; i < pts.length; i++) {
-              const [xi, yi] = f(pts[i][0], pts[i][1]);
-              ops += `${fmtNum(xi)} ${fmtNum(yi)} l\n`;
-            }
-          }
-          ops += 'S\nQ\n';
+          ops += strokeOps(it, f, `/${gsName} gs\n`);
         }
       }
 
@@ -1197,21 +1170,7 @@ export class IncrementalPdfSession {
 
       for (const it of list) {
         if (it.t === 'pen') {
-          const [r, g, b] = hexToRgb(it.c);
-          ops += `q\n${r} ${g} ${b} RG\n${fmtNum(it.w)} w\n1 J\n1 j\n`;
-          const pts = it.p;
-          const [x0, y0] = f(pts[0][0], pts[0][1]);
-          ops += `${fmtNum(x0)} ${fmtNum(y0)} m\n`;
-          if (pts.length === 1) {
-            const [x1, y1] = f(pts[0][0] + 0.01, pts[0][1]);
-            ops += `${fmtNum(x1)} ${fmtNum(y1)} l\n`;
-          } else {
-            for (let i = 1; i < pts.length; i++) {
-              const [xi, yi] = f(pts[i][0], pts[i][1]);
-              ops += `${fmtNum(xi)} ${fmtNum(yi)} l\n`;
-            }
-          }
-          ops += 'S\nQ\n';
+          ops += strokeOps(it, f);
         } else if (it.t === 'text') {
           const imgKey = `${it.c}|${it.s}|${it.text}`;
           let imgInfo = pState.imgs[imgKey] || pendingPageImgs.get(imgKey) || (pageMemCache ? pageMemCache.get(imgKey) : null);

@@ -1,9 +1,12 @@
+import { defaultLayout } from './widgets-logic.mjs';
+import { createWords } from './words.mjs';
 import * as pdfjsLib from './lib/pdf.min.mjs';
-import { sanitizeAnnotations, ANNOTATION_LIMITS } from './annotation-validation.mjs';
+import { ANNOTATION_LIMITS } from './annotation-validation.mjs';
 import { initWidgets } from './widgets.mjs';
 import { TONES, DEFAULT_CUSTOM, toneOf, toneSpec, toneKey, mapPixels } from './tone.mjs';
 import { askDelete, confirmOpen } from './confirm.mjs';
-import { unpackPdfForReader, IncrementalPdfSession } from './pdf-incremental.mjs';
+import { layoutNote, setMath, mathOn } from './mathtext.mjs';
+import { unpackPdfForReader, IncrementalPdfSession, pageMapFromBox } from './pdf-incremental.mjs';
 const $ = s => document.querySelector(s);
 /* The Library view: side by side, a Library opened over an open PDF is a page of its own (this same app with ?shelf=1) in a window-sized transparent view above
    every pane (src/tabs.js, openShelf). Nothing underneath is resized, raised or covered by a picture, so nothing underneath can flicker or jump. */
@@ -203,7 +206,7 @@ const ICON = {
 const TITLES = { hl: 'Highlight text – drag over text; start on blank space or hold Alt to draw freehand (Ctrl+1 · H)', mk: 'Freehand highlighter – draw anywhere, over text or not (Ctrl+2 · M)', pen: 'Pen (Ctrl+3 · P)', text: 'Text (Ctrl+4 · T)', erase: 'Eraser (Ctrl+5 · E)' };
 
 const TC_DEF = { hl: COLORS[0], mk: COLORS[0], pen: COLORS[0], text: '#111111' };   // text is black by default
-const DEF = { as: true, perTool: true, textBlack: false, zs: 3, ha: .55, hp: .12, dictSrc: 'cambridge', dpw: 260, dph: 300, dpf: 13, hideEdgeBar: true, dbgLog: true, browser: 'auto', browserPath: '', wpOpacity: .35, wpContrast: 1, perf: 3, wdScheme: 'green', wdSchemes: {}, contHidden: false, wdAuto: true, wdDayGoal: 10, wdWeekGoal: 100, wdWeekStart: 1, snd: 50, sound: true, openAnim: 'slide', shelfSort: 'recent', shelfView: 'grid', shelfSize: 150, shelfGroup: true, shelfTag: '', shelfNav: 'all', sbPicOn: true, sbPic: '', sbCollapsed: null, sbWidth: 248, tagOrder: [], tagColors: {}, anim: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 2 }, cfg = { ...DEF, custom: [], dark: false, tc: { ...TC_DEF }, wallpaper: '' };
+const DEF = { ...defaultLayout(), toolbar: 'adaptive', toolbarSmall: false, tabsSmall: false, toolbarOff: ['open', 'save', 'print'], readingMode: false, as: true, perTool: true, textBlack: false, zs: 3, ha: .55, hp: .12, dictSrc: 'cambridge', dpw: 260, dph: 300, dpf: 13, wheelMenu: true, math: true, theme: 'dark', dbgLog: true, wpOpacity: .35, wpContrast: 1, perf: 3, wdScheme: 'green', wdSchemes: {}, contHidden: false, wdAuto: true, wdDayGoal: 10, wdWeekGoal: 100, wdWeekStart: 1, snd: 50, sound: true, openAnim: 'slide', shelfSort: 'manual', shelfView: 'grid', shelfSize: 160, shelfGroup: true, shelfTag: '', shelfNav: 'all', wordSort: 'recent', sbPicOn: true, sbPic: '', sbCollapsed: true, sbWidth: 248, tagOrder: [], tagColors: {}, anim: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 2 }, cfg = { ...DEF, custom: [], dark: false, tc: { ...TC_DEF }, wallpaper: '' };
 let color = TC_DEF.hl, tool = 'hl';
 let pdfDoc = null, origBytes = null, pdfSession = null, pageEditSeq = Object.create(null), metaSeq = 0, fname = '', pages = [], ann = {}, hist = [], cur = null, editor = null;
 let docRevision = null, externalChangeOnLoad = false, recoveryMode = false, invalidMetadataOnLoad = false;
@@ -224,6 +227,12 @@ Object.keys(ICON).forEach(t => {
   b.onclick = () => setTool(t);
   $('#tools').appendChild(b);
 });
+function syncToolBtn() {   // the single "Tools" button of a very narrow toolbar shows the tool in hand
+  const b = $('#toolBtn');
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[tool || 'hl']}</svg><u></u>`;
+  b.classList.toggle('on', !!tool);
+}
+syncToolBtn();
 new ResizeObserver(() => moveInd(true)).observe($('#tools'));   // also fires when the toolbar is hidden or shown (Ctrl+B)
 const known = {};   // each setting as this page last read or wrote it
 const took = c => { for (const k in c) known[k] = JSON.stringify(cfg[k]); };
@@ -262,6 +271,7 @@ function altColor(e) {   // Alt+1..7 = the swatches, in order (also works while 
 }
 function applyToolColor() { color = colorFor(tool); if (editor) editor._setC(color); renderSw(); }
 function renderSw(pop) {   // pop = the person just picked a colour. A tool change only moves the selection ring: nothing is rebuilt or re-animated, so nothing jumps.
+  $('#colorBtn').firstElementChild.style.background = color;
   const box = $('#swatches'), key = cfg.custom.join(',');
   if (box.dataset.key === key && box.children.length) {
     box.querySelectorAll('.sw').forEach(b => { const on = b.dataset.c === color; b.classList.toggle('sel', on); b.classList.remove('pop'); if (on && pop) { b.offsetWidth; b.classList.add('pop'); } });
@@ -342,12 +352,64 @@ function setTab(name) {
 document.querySelectorAll('#set .stab').forEach(b => {
   b.onclick = () => setTab(b.dataset.tab);
   b.onkeydown = e => {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    const tabs = [...document.querySelectorAll('#set .stab')], i = tabs.indexOf(b), n = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    if (!/^Arrow/.test(e.key)) return;
+    e.preventDefault();
+    const tabs = [...document.querySelectorAll('#set .stab')], i = tabs.indexOf(b), n = tabs[(i + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : tabs.length - 1)) % tabs.length];
     e.preventDefault(); setTab(n.dataset.tab); n.focus();
   };
 });
-const syncSet = () => { KEYS.forEach(k => $('#' + k).value = cfg[k]); $('#as').checked = cfg.as; $('#tabNew').checked = cfg.tabAlwaysNew === true; $('#tabRestore').checked = cfg.tabRestore !== false; $('#trackNew').checked = cfg.trackNew !== false; $('#soundOn').checked = cfg.sound !== false; $('#rc').checked = cfg.perTool !== false; $('#tb').checked = !!cfg.textBlack; $('#dictsrc').value = cfg.dictSrc || 'cambridge'; $('#oanim').value = oaMode();  $('#dbgl').checked = cfg.dbgLog !== false; if (typeof syncBrowser === 'function') syncBrowser(); if (shelfReady) { syncShelfBar(); if (homeOpen) drawShelf(); } applyDictStyle(); applyWallpaper(); applySbPic(); syncReadouts(); };
+const syncSet = () => { KEYS.forEach(k => $('#' + k).value = cfg[k]); $('#as').checked = cfg.as; $('#wheelMenu').checked = cfg.wheelMenu !== false; syncTheme(); applyToolbar(); $('#readMode').checked = cfg.readingMode === true; $('#tabNew').checked = cfg.tabAlwaysNew === true; $('#tabRestore').checked = cfg.tabRestore !== false; $('#trackNew').checked = cfg.trackNew !== false; $('#soundOn').checked = cfg.sound !== false; $('#rc').checked = cfg.perTool !== false; $('#tb').checked = !!cfg.textBlack; $('#mathOn').checked = cfg.math !== false; applyMath(); $('#dictsrc').value = cfg.dictSrc || 'cambridge'; $('#oanim').value = oaMode();  $('#dbgl').checked = cfg.dbgLog !== false; if (typeof syncBrowser === 'function') syncBrowser(); if (shelfReady) { syncShelfBar(); if (homeOpen) drawShelf(); } applyDictStyle(); applyWallpaper(); applySbPic(); syncReadouts(); };
+// Once: an earlier Theme setting saved dark PDF pages by mistake. Put the pages back; the moon button works as before afterwards.
+function unforcePages() {
+  if (cfg.pageFix) return;
+  cfg.pageFix = true; cfg.dark = false; cfg.tone = cfg.lightTone || 'paper'; saveCfg();
+}
+// Once: the first Essentials view also tucked away Page colours and Dark mode. Both belong on the bar, so a saved copy of that view gets them back.
+function keepModesOnBar(saved) {   // runs on every read of the settings: one that happens before the save lands must not undo it
+  if (saved.tbModes) return;
+  cfg.tbModes = true;
+  const old = ['open', 'save', 'print', 'tone', 'dark'], off = Array.isArray(cfg.toolbarOff) ? cfg.toolbarOff : [];
+  if (off.length === old.length && old.every(k => off.includes(k))) cfg.toolbarOff = [...DEF.toolbarOff];
+  saveCfg();
+}
+function syncTheme() { document.querySelectorAll('#theme input').forEach(r => { r.checked = r.value === cfg.theme; }); }
+$('#theme').onchange = e => { cfg.theme = e.target.value; saveCfg(); };
+// Toolbar layout. The shared toolbar (chrome.html) copies this page's body classes and folds its buttons to match (toolbar.js).
+const TOOLBARS = ['adaptive', 'full', 'menu', 'compact'];
+const TB_ESSENTIALS = DEF.toolbarOff;   // what the minimal view keeps inside ⋯
+const TB_ITEMS = ['open', 'save', 'print', 'tone', 'dark', 'gear', 'pages', 'hide', 'flag', 'colors', 'status'];
+function applyToolbar() {
+  const mode = TOOLBARS.includes(cfg.toolbar) ? cfg.toolbar : 'adaptive';
+  TOOLBARS.forEach(m => document.body.classList.toggle('tb-' + m, m === mode));
+  document.body.classList.toggle('noauto', !cfg.as);   // autosave off: the Save button stays on the toolbar
+  document.querySelectorAll('#tbar input').forEach(r => { r.checked = r.value === mode; });
+  document.body.classList.toggle('tb-small', cfg.toolbarSmall === true);
+  document.querySelectorAll('#tbsize input').forEach(r => { r.checked = (r.value === 'small') === (cfg.toolbarSmall === true); });
+  document.body.classList.toggle('tabs-small', cfg.tabsSmall === true);   // on its own setting: the toolbar size does not change it
+  document.querySelectorAll('#tabsize input').forEach(r => { r.checked = (r.value === 'small') === (cfg.tabsSmall === true); });
+  const off = Array.isArray(cfg.toolbarOff) ? cfg.toolbarOff : [];   // buttons the person took off the toolbar: they live under ⋯
+  TB_ITEMS.forEach(k => {
+    const gone = off.includes(k), el = document.querySelector(`#set [data-b="${k}"]`);
+    document.body.classList.toggle('off-' + k, gone);
+    if (el.type === 'checkbox') el.checked = !gone; else $(gone ? '#tbMore' : '#tbOn').append(el);   // appended in TB_ITEMS order, so both boxes keep the toolbar's order
+  });
+  // which view this is, said in words and on the two buttons
+  const n = TB_ITEMS.filter(k => off.includes(k)).length;
+  const view = !n ? 'all' : n === TB_ESSENTIALS.length && TB_ESSENTIALS.every(k => off.includes(k)) ? 'few' : 'custom';
+  $('#tbFew').setAttribute('aria-pressed', view === 'few'); $('#tbAll').setAttribute('aria-pressed', view === 'all');
+  $('#tbView').textContent = { few: 'Essentials view (minimal)', all: 'All buttons view', custom: 'Custom view' }[view];
+  $('#tbViewNote').textContent = view === 'all' ? 'Every button is on the toolbar.' : view === 'few' ? 'Open, Save and Print are inside ⋯' : `${n} ${n === 1 ? 'item is' : 'items are'} off the toolbar or reduced.`;
+}
+$('#tbar').onchange = e => { cfg.toolbar = e.target.value; applyToolbar(); saveCfg(); };
+const setOff = list => { cfg.toolbarOff = list; applyToolbar(); saveCfg(); };
+const toggleOff = k => { const off = Array.isArray(cfg.toolbarOff) ? cfg.toolbarOff : []; setOff(off.includes(k) ? off.filter(x => x !== k) : [...off, k]); };
+document.querySelectorAll('#set button[data-b]').forEach(b => { b.onclick = () => { toggleOff(b.dataset.b); b.focus(); }; });
+document.querySelectorAll('#set input[data-b]').forEach(c => { c.onchange = () => toggleOff(c.dataset.b); });
+$('#tbAll').onclick = () => setOff([]);
+$('#tbFew').onclick = () => setOff([...TB_ESSENTIALS]);
+$('#tbsize').onchange = e => { cfg.toolbarSmall = e.target.value === 'small'; applyToolbar(); saveCfg(); };
+$('#tabsize').onchange = e => { cfg.tabsSmall = e.target.value === 'small'; applyToolbar(); saveCfg(); };
+$('#wheelMenu').onchange = e => { cfg.wheelMenu = e.target.checked; saveCfg(); };
 $('#trackNew').onchange = e => { cfg.trackNew = e.target.checked; saveCfg(); };
 $('#dbgl').onchange = e => { cfg.dbgLog = e.target.checked; saveCfg(); status(cfg.dbgLog ? 'Activity log will be on from next launch' : 'Activity log will be off from next launch', 'ok'); };
 $('#exportLog').onclick = async () => {
@@ -360,22 +422,63 @@ $('#exportLog').onclick = async () => {
   } catch (e) { status('Could not export the log', 'bad'); }
 };
 $('#tabNew').onchange = e => { cfg.tabAlwaysNew = e.target.checked; saveCfg(); };
+$('#readMode').onchange = e => { cfg.readingMode = e.target.checked; saveCfg(); };
 $('#tabRestore').onchange = e => { cfg.tabRestore = e.target.checked; saveCfg(); };
 // used by the tab manager (src/tabs.js)
-/* Coming back to a PDF that is already open fades it in softly (a little longer when it was reached from the bookshelf) */
+/* A plain tab switch is a clean cut: the page arrives already drawn (swapTo in src/tabs.js), so dimming it afterwards only looked like a blink.
+   Only being taken to a PDF that is already open gets a gentle cue. */
 function softIn(flash) {
+  if (!flash) return;
   const am = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--am'));
   if (am === 0) return;   // animations are off in Settings
   const k = Number.isFinite(am) ? am : 1, ease = 'cubic-bezier(.22,1,.36,1)';
-  document.body.animate([{ opacity: flash ? .35 : .55 }, { opacity: 1 }], { duration: (flash ? 760 : 340) * k, easing: ease });
-  if (flash) $('#wrap').animate([{ transform: 'scale(.988)' }, { transform: 'none' }], { duration: 760 * k, easing: ease });
+  $('#wrap').animate([{ transform: 'scale(.99)' }, { transform: 'none' }], { duration: 420 * k, easing: ease });
 }
+/* One PDF can be open in several tabs and windows. Only one of them edits at a time: the one you click takes the turn. */
+let encDoc = false, claiming = false;
+const busyDrawing = () => !!(cur || hp || moving);
+async function reloadInPlace() {
+  const top = view.scrollTop, left = view.scrollLeft, sc = scale, wasFit = fit;
+  await lockOpen(openCurrent);
+  if (!wasFit) setScale(sc);
+  view.scrollTop = top; view.scrollLeft = left; updatePage();
+}
+async function claimEditing() {
+  if (!viewOnly || !pdfDoc || opening || claiming) return;
+  claiming = true;
+  try {
+    const r = await (await call('/api/claim?rev=' + encodeURIComponent(docRevision || ''), { method: 'POST' })).json();
+    if (!r.ok) return;
+    if (r.stale) await reloadInPlace();
+    else { viewOnly = false; noSave = encDoc; status('You can edit here now', 'ok'); }
+  } catch (e) { console.error(e); }
+  finally { claiming = false; }
+}
+addEventListener('focus', claimEditing);
+addEventListener('pointerdown', claimEditing, true);
+
 window.nrTab = {
+  // another view wants to edit: save what is here, then become view only. false = keep the turn.
+  yield: async () => {
+    if (!pdfDoc || viewOnly) return true;
+    if (opening || busyDrawing() || (dirty && !cfg.as)) return false;   // autosave off: never save without being asked
+    if (editor) editor.blur();
+    if ((dirty && !cfg.as) || !(await flush())) return false;
+    viewOnly = true; noSave = true;
+    return true;
+  },
+  // another view saved this PDF: show its marks here too
+  refresh: async function refresh() {
+    if (!pdfDoc || !viewOnly || dirty) return;
+    if (opening || claiming) { setTimeout(refresh, 400); return; }
+    await reloadInPlace();
+  },
   painted: () => new Promise(res => {
-    const check = () => (!opening && (homeOpen || pdfDoc)) ? requestAnimationFrame(() => requestAnimationFrame(() => { delete document.documentElement.dataset.boot; res(); })) : setTimeout(check, 30);
+    // A page still covered by another tab gets no animation frames, so never wait on them alone: the timer lets the swap go ahead.
+    const done = () => { delete document.documentElement.dataset.boot; res(); };
+    const check = () => { if (opening || !(homeOpen || pdfDoc)) return setTimeout(check, 30); requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 100); };
     check();
   }),
-  enter: () => $(homeOpen ? '#shelfMain' : '#view').animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'ease-out' }),
   park: () => viewPark(),   // the tab manager is about to show this tab after a shelf: out of sight first, then show(true) slides it in
   leave: () => {   // this tab was just covered by another one: finish any bookshelf motion now, while nobody is looking
     document.documentElement.dataset.still = '1';
@@ -399,7 +502,7 @@ window.nrTab = {
     requestAnimationFrame(() => requestAnimationFrame(() => delete document.documentElement.dataset.still));   // visible again: motion is allowed from now on
     const c = await (await call('/api/settings')).json();
     if (Object.keys(c).every(k => JSON.stringify(c[k]) === JSON.stringify(cfg[k]))) return;
-    Object.assign(cfg, c); took(c); syncSet(); applyPerf(); applyAnim(); applyToolColor();
+    Object.assign(cfg, c); took(c); keepModesOnBar(c); syncSet(); applyPerf(); applyAnim(); applyToolColor();
   },
 };
 $('#openLogs').onclick = () => { call('/api/open-logs', { method: 'POST' }).catch(() => status('Could not open the log folder', 'bad')); };
@@ -410,9 +513,22 @@ function previewDict() {   // while a size/font slider moves, show a sample popu
   place(dp, innerWidth / 2, innerHeight / 2);
   dp.style.left = Math.max(6, sr.left - dp.getBoundingClientRect().width - 12) + 'px'; dp.style.top = Math.max(6, sr.top) + 'px';
 }
-$('#as').onchange = e => { cfg.as = e.target.checked; saveCfg(); if (!pdfDoc) return; if (cfg.as) { if (dirty) changed(); else status('Autosave on', 'ok'); } else status(dirty ? 'Unsaved – Ctrl+S' : 'Autosave off', dirty ? 'busy' : ''); };
+$('#as').onchange = e => { cfg.as = e.target.checked; saveCfg(); applyToolbar(); if (!pdfDoc) return; if (cfg.as) { if (dirty) changed(); else status('Autosave on', 'ok'); } else status(dirty ? 'Unsaved – Ctrl+S' : 'Autosave off', dirty ? 'busy' : ''); };
 $('#rc').onchange = e => { cfg.perTool = e.target.checked; if (cfg.perTool && cfg.tc && tool) cfg.tc[tool] = cfg.tc[tool] || color; saveCfg(); applyToolColor(); };
 $('#soundOn').onchange = e => { cfg.sound = e.target.checked; saveCfg(); stopSounds(); playSound(cfg.sound ? 'click' : 'disable'); };
+// Re-measure and redraw the text notes when math display is switched on or off
+function applyMath() {
+  if (!setMath(cfg.math !== false)) return false;
+  for (const list of Object.values(ann)) for (const it of list) if (it.t === 'text') { try { measure(it); } catch {} }
+  pages.forEach(drawInk);
+  return true;
+}
+$('#mathOn').onchange = e => {
+  cfg.math = e.target.checked; saveCfg();
+  if (!applyMath()) return;
+  const changedPages = Object.keys(ann).filter(n => ann[n].some(it => it.t === 'text'));
+  changedPages.forEach(n => markPageDirty(+n)); if (changedPages.length) changed();   // the saved PDF should look like the screen
+};
 $('#tb').onchange = e => { cfg.textBlack = e.target.checked; saveCfg(); applyToolColor(); };
 $('#dictsrc').onchange = e => { cfg.dictSrc = e.target.value; saveCfg(); };
 $('#oanim').onchange = e => { cfg.openAnim = e.target.value; saveCfg(); applyAnim(); playSound('click'); };   // a dropdown choice is not a click event, so it ticks here
@@ -454,7 +570,7 @@ $('#sbPicFile').onchange = async e => {
 };
 $('#sbPicClear').onclick = () => { cfg.sbPic = ''; applySbPic(); saveCfg(); status('Default sidebar picture restored', 'ok'); };
 $('#wpClear').onclick = () => { cfg.wallpaper = ''; applyWallpaper(); saveCfg(); status('Wallpaper removed', 'ok'); };
-function resetSettings() { const oldHa = cfg.ha; Object.assign(cfg, DEF); cfg.tc = { ...TC_DEF }; syncSet(); applyPerf(); applyAnim(); applyToolColor(); saveCfg(); pages.forEach(drawInk); if (pdfDoc && cfg.ha !== oldHa) { markHighlightPagesDirty(); changed(); } widgets && widgets.sync(); }
+function resetSettings() { const oldHa = cfg.ha; Object.assign(cfg, DEF, defaultLayout()); cfg.tc = { ...TC_DEF }; syncSet(); applyPerf(); applyAnim(); applyToolColor(); saveCfg(); pages.forEach(drawInk); if (pdfDoc && cfg.ha !== oldHa) { markHighlightPagesDirty(); changed(); } widgets && widgets.sync(); }
 $('#reset').onclick = resetSettings;
 const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || one + 's'}`;
 const entryName = e => e.name || String(e.path || '').split(/[\\/]/).pop() || 'PDF';
@@ -530,25 +646,32 @@ function toggleSet(at) {
   if (setElsewhere()) { $('#set').hidden = true; window.tabbar.openSettings(at); return; }
   setAt = null; setUnder = at; $('#set').hidden = !$('#set').hidden; placeSet();
 }
+// Settings is a window: centred until dragged by its title or the empty part of its sidebar; double-click there to centre it again.
+let setDX = 0, setDY = 0;
 function placeSet() {
-  const p = $('#set'), home = document.body.classList.contains('inHome'), r = $(home ? '#sbGear' : '#gear').getBoundingClientRect();
-  if (p.hidden) return;
-  if (setAt) {
-    const w = p.offsetWidth, h = p.offsetHeight, fit = (v, max) => Math.max(8, Math.min(v, max - 8));
-    Object.assign(p.style, { left: fit(setAt.x, innerWidth - w) + 'px', top: fit(setAt.y, innerHeight - h) + 'px', right: 'auto', transformOrigin: 'top left' });
-    return;
-  }
-  if (!r.width && setUnder) {
-    const w = p.offsetWidth, top = HOST ? setUnder.y + 6 : 8;
-    Object.assign(p.style, { left: Math.max(8, Math.min(setUnder.x - w, innerWidth - w - 8)) + 'px', top: top + 'px', right: 'auto', maxHeight: `calc(100vh - ${top + 12}px)`, transformOrigin: 'top right' });
-    return;
-  }
-  p.style.maxHeight = '';
-  if (!r.width) { p.style.cssText = ''; return; }   // button not on screen (toolbar hidden): keep the default spot
-  const w = p.offsetWidth, h = p.offsetHeight, clamp = (v, max) => Math.max(8, Math.min(v, max - 8));
-  const x = clamp(home ? r.right + 8 : r.right - w, innerWidth - w), y = clamp(home ? r.bottom - h : r.bottom + 6, innerHeight - h);
-  Object.assign(p.style, { left: x + 'px', top: y + 'px', right: 'auto', transformOrigin: home ? 'bottom left' : 'top right' });
+  const p = $('#set'); if (p.hidden) return;
+  // keep the whole window on screen (the app window or the section height may have changed since it was dragged)
+  const mx = Math.max(0, (innerWidth - p.offsetWidth) / 2), my = Math.max(0, (innerHeight - p.offsetHeight) / 2);
+  setDX = Math.max(-mx, Math.min(mx, setDX)); setDY = Math.max(-my, Math.min(my, setDY));
+  p.style.translate = `calc(-50% + ${Math.round(setDX)}px) calc(-50% + ${Math.round(setDY)}px)`;
 }
+// Drag from anywhere that is not a control. Touch keeps to the title and sidebar, so a finger can still scroll the settings.
+const onSetTitle = e => !e.target.closest('button,input,select') && !!e.target.closest('.setHead,.setTabs');
+const onSetHandle = e => onSetTitle(e) || (e.pointerType !== 'touch' && !e.target.closest('button,input,select,textarea,a,.ths')
+  && !(e.target.id === 'setBody' && e.offsetX >= e.target.clientWidth));   // not the scrollbar
+$('#set').addEventListener('pointerdown', e => {
+  if (e.button !== 0 || !onSetHandle(e)) return;
+  e.preventDefault();
+  const p = $('#set'), x = e.clientX - setDX, y = e.clientY - setDY;
+  // capture only once the pointer really moves, so a plain (double) click still reaches the title
+  const move = ev => {
+    if (!p.hasPointerCapture(e.pointerId)) { if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return; p.setPointerCapture(e.pointerId); }
+    setDX = ev.clientX - x; setDY = ev.clientY - y; placeSet();
+  };
+  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
+  addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+});
+$('#set').addEventListener('dblclick', e => { if (onSetTitle(e)) { setDX = setDY = 0; placeSet(); } });
 new ResizeObserver(placeSet).observe($('#set'));   // fires on open and when the section changes height
 addEventListener('resize', placeSet);
 $('#gear').onclick = e => { e.stopPropagation(); toggleSet(e.clientY ? { x: e.clientX, y: e.clientY } : null); };
@@ -708,6 +831,7 @@ function setTool(t) {
   if (tool) applyToolColor();
   document.querySelectorAll('#tools .b').forEach(b => b.classList.toggle('on', b.dataset.t === tool));
   moveInd();
+  syncToolBtn();
   pagesEl.className = (tool && tool !== 'hl' ? 't' : 'sel') + (tool ? ' tool-' + tool : '');
   syncSlider();
 }
@@ -741,15 +865,13 @@ const updateUndo = () => $('#undo').disabled = !hist.length;
 const T = new URLSearchParams(location.search).get('t');
 const call = (p, o = {}) => {
   const pr = fetch(p, { ...o, headers: { ...(o.headers || {}), 'X-Token': T } });
-  if (DBG.on === false || p === '/api/ping') return pr;
+  if (DBG.on === false) return pr;
   const t0 = performance.now(), path = String(p).split('?')[0], m = o.method || 'GET';
   return pr.then(r => { dbg('api', m + ' ' + path + ' -> ' + r.status + ' in ' + Math.round(performance.now() - t0) + 'ms'); return r; },
     e => { dbg('api-fail', m + ' ' + path + ' after ' + Math.round(performance.now() - t0) + 'ms: ' + (e && e.name) + ' ' + (e && e.message)); throw e; });
 };
-const ping = () => call('/api/ping').catch(() => {});
-setInterval(ping, 5000); document.addEventListener('visibilitychange', ping); addEventListener('focus', ping);   // heartbeat: lets the launcher know the window is still open
 call('/api/version').then(r => r.text()).then(v => $('#ver').textContent = 'Noor Read v' + v).catch(() => {});
-call('/api/settings').then(r => r.json()).then(c => { Object.assign(cfg, c); cfg.custom ||= []; cfg.tc = { ...TC_DEF, ...(c.tc || {}) }; cfg.wallpaper ||= ''; took(cfg); syncSet(); widgets && widgets.sync(); applyPerf(); applyAnim(); applyToolColor(); applyDark(); applyVeil(); moveInd(true); }).catch(() => {});
+call('/api/settings').then(r => r.json()).then(c => { Object.assign(cfg, c); cfg.custom ||= []; cfg.tc = { ...TC_DEF, ...(c.tc || {}) }; cfg.wallpaper ||= ''; took(cfg); unforcePages(); keepModesOnBar(c); syncSet(); widgets && widgets.sync(); applyPerf(); applyAnim(); applyToolColor(); applyDark(); applyVeil(); moveInd(true); }).catch(() => {});
 applyPerf(); applyAnim();
 /* Only one open at a time: a second click / drop while one is running would race it (two loads writing into the same pages). */
 async function lockOpen(fn) {
@@ -771,6 +893,7 @@ async function openCurrent() {
     viewOnly = !!r.readOnly;
     if (!r.name) { if (!pdfDoc) showHome(); return false; }
     resumePage = r.pages && r.page > 1 ? r.page : 0;
+    warmRenderer();   // start the page renderer while the file is still being read
     const fr = await call('/api/file?id=' + encodeURIComponent(r.id));
     if (!fr.ok) throw new Error('file request failed: ' + fr.status);
     dbg('open-file', { name: r.name, id: r.id, bytes: fr.headers.get('content-length') });
@@ -807,7 +930,9 @@ addEventListener('dragover', e => {
   const pz = window.paneZones;
   if (hasFiles(e)) {
     e.dataTransfer.dropEffect = 'copy';
-    const z = pz ? pz.zone(e) : null; pz && pz.show(z); $('#dropov').hidden = !!z;
+    const many = (e.dataTransfer.items?.length || 0) > 1;   // several files are only added to the shelf, so there is no side to open them on
+    const z = pz && !many ? pz.zone(e) : null; pz && pz.show(z); $('#dropov').hidden = !!z;
+    $('#dropov').textContent = many ? 'Drop to add these PDFs to your bookshelf' : 'Drop a PDF to open it';
   } else if (dragIds && pz) {
     const z = e.target.closest && e.target.closest('#sb') ? null : pz.zone(e, true);
     pz.show(z); if (z) { e.dataTransfer.dropEffect = 'copy'; document.querySelectorAll('.card.dropbefore').forEach(x => x.classList.remove('dropbefore')); }
@@ -836,9 +961,38 @@ addEventListener('drop', e => {
   e.preventDefault(); dragN = 0; $('#dropov').hidden = true;
   const zone = window.paneZones?.current || null; window.paneZones?.hide();
   const fs = [...((e.dataTransfer && e.dataTransfer.files) || [])]; if (!fs.length) return;
-  const f = fs.find(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
-  if (f) { if (!zone) armWhoosh(); openDropped(f, zone); } else status('That file is not a PDF', 'bad');
+  const pdfs = fs.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+  if (!pdfs.length) status(fs.length > 1 ? 'None of those files is a PDF' : 'That file is not a PDF', 'bad');
+  else if (pdfs.length === 1) { if (!zone) armWhoosh(); openDropped(pdfs[0], zone); }
+  else addDropped(pdfs, fs.length - pdfs.length);
 });
+/* Several PDFs at once: all of them go on the bookshelf and none is opened. */
+async function addDropped(files, notPdf) {
+  status(`Adding ${files.length} PDFs…`, 'busy');
+  let added = 0, already = 0, failed = 0;
+  const send = async (url, body) => {
+    const r = await call(url, { method: 'POST', body }); if (!r.ok) throw new Error('add failed: ' + r.status);
+    const j = await r.json(); added += j.added; already += j.already; failed += j.failed;
+  };
+  const paths = [], unknown = [];
+  for (const f of files) {
+    let fp = ''; try { fp = (window.noorRead && window.noorRead.pathForFile(f)) || ''; } catch {}
+    if (fp) paths.push(fp); else unknown.push(f);
+  }
+  if (paths.length) try { await send('/api/add', JSON.stringify({ paths })); } catch (e) { console.error(e); failed += paths.length; }
+  for (const f of unknown) try { await send('/api/add?name=' + encodeURIComponent(f.name), await f.arrayBuffer()); } catch (e) { console.error(e); failed++; }
+  const msg = [`Added ${plural(added, 'PDF')} to your bookshelf`, already ? `${already} already there` : '', failed ? `${failed} could not be added` : '', notPdf ? `${plural(notPdf, 'other file')} skipped` : ''].filter(Boolean).join(' · ');
+  status(msg, failed ? 'bad' : 'ok');
+  if (homeOpen) await renderShelf();
+  toast(msg);
+}
+let toastT = 0;
+function toast(msg) {   // the bookshelf covers the toolbar's status text, so say it on top of everything
+  let el = $('#toast');
+  if (!el) { el = document.createElement('div'); el.id = 'toast'; el.setAttribute('role', 'status'); document.body.append(el); }
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, 4000);
+}
 function openDropped(f, zone) { return lockOpen(() => openDroppedNow(f, zone)); }
 async function openDroppedNow(f, zone) {
   try {
@@ -980,44 +1134,60 @@ const SLIDE_IN = new URLSearchParams(location.search).get('slide') === '1';
 function showHome(opts) {
   // Side by side, over an open PDF: the Library is a view of its own above everything (src/tabs.js, openShelf). This page is left exactly as it is.
   // (Right-click asks for the Library inside this pane only: that one is drawn here.)
-  if (!HOST && pdfDoc && !(opts && opts.inPane && document.body.classList.contains('multi')) && window.tabbar?.openShelf) { window.tabbar.openShelf(); return; }
+  // One PDF on screen: the shelf is part of this page, under the toolbar. Side by side it still needs the separate view.
+  if (!HOST && pdfDoc && !(opts && opts.inPane) && window.tabbar?.openShelf) { window.tabbar.openShelf(); return; }
   dbg('library', 'show'); finishOpenAnim(true); homeOpen = true;
+  if (DBG.on) logShelfFrames();
   const tok = ++homeTok; slideHint();   // prepare the layers while the shelf is still being built
-  widgets && widgets.refresh();
   if (document.activeElement) document.activeElement.blur();
   closeDict();
   $('#homeClose').hidden = !hasDoc();
-  const reveal = () => {
+  const reveal = (opts) => {
     if (tok !== homeTok || !homeOpen) return;   // left again (or shown again) while we were preparing
     const h = $('#home');
     h.classList.add('opening'); clearTimeout(showHome.t); showHome.t = setTimeout(() => h.classList.remove('opening'), 900);
-    if (!showHome.seen) { showHome.seen = true; if (!SLIDE_IN && !HOST) { h.classList.add('instant'); setTimeout(() => h.classList.remove('instant'), 80); } }   // first show at launch is instant; after the last tab was closed (and in the Library view) the shelf slides in
+    if (!showHome.seen) { showHome.seen = true; if (!SLIDE_IN && !HOST && !hasDoc()) { h.classList.add('instant'); setTimeout(() => h.classList.remove('instant'), 80); } }   // first show at launch is instant; after the last tab was closed (and in the Library view) the shelf slides in
     slideHint();
-    h.hidden = false; setShelfChrome(true);
+    // resting underneath, the shelf is already drawn and the window has just raised it: show it as it is, with no fade or slide
+    const rested = document.documentElement.classList.contains('resting');
+    if (rested) { h.classList.add('instant'); document.documentElement.classList.remove('resting'); showHome.slid = true; requestAnimationFrame(() => requestAnimationFrame(() => h.classList.remove('instant'))); }
+    h.hidden = false; setShelfChrome(true); slidingUntil = performance.now() + SHELF_MS * AMS();
+    if (!opts?.later) widgets && widgets.layoutBlocks();   // the shelf has a width again: place the widgets and cards now, before the first frame, not after it
     if ((SLIDE_IN || HOST) && !showHome.slid) {   // a freshly loaded page gets no CSS start-state, so the first slide-in from the left is played by hand
       showHome.slid = true; const a = AMS();
       if (a) h.animate([{ transform: 'translate3d(calc(-100% - 110px),0,0)' }, { transform: 'none' }], { duration: 520 * a, easing: EXPO });
     }
   };
-  if (!shelfReady || (!showHome.seen && !SLIDE_IN && !HOST)) { reveal(); renderShelf(); return; }   // first ever show / startup: nothing to wait for
+  if (!shelfReady || (!showHome.seen && !hasDoc() && !SLIDE_IN && !HOST)) { widgets && widgets.refresh(); reveal(); renderShelf(); return; }   // first ever show / startup: nothing to wait for
+  // Cards already built (they are kept up to date while out of sight): slide them in at once, and ask for news only after the slide.
+  if ($('#shelves').childElementCount) {
+    reveal({ later: true });
+    // show what is already there first; marks and widgets are brought up to date after that frame is on screen
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (tok === homeTok && homeOpen) { markOpen(); widgets && widgets.layoutBlocks(); } }));
+    setTimeout(() => { if (tok === homeTok && homeOpen) { renderShelf(true).catch(() => {}); widgets && widgets.update(); } }, Math.round(SHELF_MS * AMS()) + 40);
+    return;
+  }
+  widgets && widgets.refresh();
   let done = false;
   const ready = renderShelf(true).catch(() => {});
   const go = () => { if (done) return; done = true; reveal(); };
-  ready.then(go); setTimeout(go, 100);
+  ready.then(() => go()); setTimeout(() => go(), 100);
+}
+/* With the activity log on, note how smoothly each opening really ran on this computer: the longest gap between frames, and the time lost in slow ones. */
+function logShelfFrames() {
+  const t0 = performance.now(); let last = t0, worst = 0, stalled = 0;
+  const f = () => {
+    const n = performance.now(), gap = n - last; last = n; worst = Math.max(worst, gap); if (gap > 50) stalled += gap;
+    if (n - t0 < 1500 && homeOpen) requestAnimationFrame(f); else dbg('library-frames', { worst: Math.round(worst), stalled: Math.round(stalled), ms: Math.round(n - t0) });
+  };
+  requestAnimationFrame(f);
 }
 function hideHomeIfOpenDoc() { if (hasDoc() && homeOpen) hideHome(); }
 function hideHome(keepAnim) { homeTok++; slideHint(); shelfLeave(); if (!keepAnim && !oaPending) finishOpenAnim(); dbg('library', 'hide'); homeOpen = false; openWp(false); $('#home').hidden = true;
   setShelfChrome(false);
   // The Library view: once the shelf has slid away, the window is told so it can put the view away. The panes underneath were never touched, so nothing else moves here.
-  if (HOST) { try { window.shelfHost?.leaving(); } catch {} clearTimeout(hideHome.t); hideHome.t = setTimeout(() => { if (!homeOpen) window.shelfHost?.closed(); }, Math.round(380 * (AMS() || 0)) + 30); return; }
+  if (HOST) { clearTimeout(hideHome.t); hideHome.t = setTimeout(() => { if (!homeOpen) { window.shelfHost?.closed(); hideHome.fresh = performance.now(); renderShelf(true).catch(() => {}); } }, Math.round(SHELF_MS * AMS()) + 30); return; }   // once the fade below has finished   // refresh while out of sight, ready for next time
   viewIn(); focusLater(); }
-// Back from the Library: the tab strip eases in WITH the shelf's exit (same length and curve), and the reader takes keyboard focus only once the shelf has left,
-// so no focus / blur work lands in the middle of the slide.
-function stripIn() {   // the strip comes in from beyond the pane's left edge and settles in its place (clipped to the pane, so it never crosses a neighbour)
-  const a = AMS(), st = document.getElementById('strip'); if (!a || !st || !st.animate) return;
-  const W = Math.ceil(st.getBoundingClientRect().width); if (!W) return;
-  try { st.animate([{ transform: `translate3d(${-W}px,0,0)`, clipPath: `inset(0 0 0 ${W}px)` }, { transform: 'translate3d(0,0,0)', clipPath: 'inset(0 0 0 0px)' }], { duration: 480 * a, easing: 'cubic-bezier(.16,1,.3,1)' }); } catch {}
-}
 /* Back from the Library: the whole pane (its tab strip AND its page) is out of sight beyond the right edge of the window, and slides left to its place while the
    shelf leaves to the left. Distance = from the element's own left edge to the right edge of the window (side by side, the page is window-sized while its shelf
    covers everything, so the pane starts fully off screen and crosses its neighbours; in a pane-only shelf the pane's own edge clips it). While it moves, the page
@@ -1050,7 +1220,7 @@ function viewIn() {
 }
 function focusLater() { clearTimeout(focusLater.t); focusLater.t = setTimeout(() => { if (pdfDoc && !homeOpen) view.focus({ preventScroll: true }); }, Math.round(380 * (AMS() || 0))); }
 $('#homeBtn').onclick = () => { if (homeOpen && !hasDoc()) return; whoosh(); homeOpen ? hideHome() : showHome(); };
-$('#homeBtn').addEventListener('contextmenu', (e) => { e.preventDefault(); if (homeOpen && !hasDoc()) return; whoosh(); homeOpen ? hideHome() : showHome({ inPane: true }); });   // right-click: the Library inside the focused pane only (no new pane, no window change)
+$('#homeBtn').addEventListener('contextmenu', (e) => { e.preventDefault(); if (homeOpen && !hasDoc()) return; whoosh(); homeOpen ? hideHome() : showHome({ inPane: document.body.classList.contains('multi') }); });   // right-click, side by side: the Library inside the focused pane only; with one pane, the same as a click
 $('#homeClose').onclick = () => { whoosh(); hideHome(); };
 function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
@@ -1063,9 +1233,8 @@ function ago(ms) {
    Search, sort, three views, cover size, date groups, pinned strip, continue card, collections (tags), select mode, right-click menu,
    drag to reorder / into a collection, missing files, reading progress. Everything lives in libList (from /api/library). */
 var shelfReady = false;   // var: syncSet() can run before this block has been evaluated
-const SORTS = { recent: 'Recently opened', name: 'Name A–Z', count: 'Most opened', added: 'Date added', manual: 'My order' };
 const CMP = {
-  recent: (a, b) => b.opened - a.opened,
+  recent: (a, b) => (b.opened || b.added) - (a.opened || a.added),   // a book that was added but never opened sorts by when it was added
   name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
   count: (a, b) => b.count - a.count || b.opened - a.opened,
   added: (a, b) => b.added - a.added || b.opened - a.opened,
@@ -1095,7 +1264,7 @@ function sendProgress() {
 let winFront = false;
 setInterval(async () => { try { winFront = await window.winctl.isFocused(); } catch { winFront = false; } }, 1000);
 var widgets = initWidgets({ $, call, cfg, saveCfg, pullCfg, status, dbg,
-  getReading: () => ({ id: docId, page: curPageNo, reading: !!docId && !docGuest && pages.length > 0 && !homeOpen && !document.hidden && (document.hasFocus() || (winFront && (!document.body.classList.contains('multi') || document.body.classList.contains('activePane')))) }),
+  getReading: () => ({ id: docId, page: curPageNo, reading: !!docId && !docGuest && pages.length > 0 && !homeOpen && !document.hidden && !document.body.classList.contains('offscreen') && (document.hasFocus() || (winFront && (!document.body.classList.contains('multi') || document.body.classList.contains('activePane')))) }),
   goLibrary: () => { if (navNow() !== 'all') setNav('all'); }, redrawShelf: () => drawShelf(), playSound });
 $('#wdClearLog').onclick = () => widgets.clearLog();
 
@@ -1115,14 +1284,29 @@ async function setGuestIds(ids, on) {
   libList.forEach(e => { if (ids.includes(e.id)) e.guest = on; });
   status(on ? 'No longer counted in reading stats' : 'Counted in reading stats', 'ok'); shelfSig = ''; if (homeOpen) drawShelf();
 }
+let renderSeq = 0, slidingUntil = 0;
+const SHELF_MS = 300;   // how long the shelf takes to arrive or leave (the body.shelfHost transition in styles.css)
+const slideDone = async () => { while (homeOpen && performance.now() < slidingUntil) await new Promise(r => setTimeout(r, slidingUntil - performance.now() + 20)); };
+/** The "open now" mark moves with the pane the Library was opened from: fix it from what is already known, without asking anyone. */
+function markOpen() {
+  const id = curDocId(); let moved = false;
+  for (const e of libList) if (!!e.cur !== (e.id === id)) { e.cur = e.id === id; moved = true; }
+  if (moved || markOpen.has !== hasDoc()) { markOpen.has = hasDoc(); drawShelf(); }
+}
 async function renderShelf(soft) {
+  const seq = ++renderSeq;
   if (progT) await sendProgress();
-  let fresh; try { const r = await call('/api/library'); fresh = r.ok ? await r.json() : []; } catch { fresh = []; }
-  fresh;
-  const sig = JSON.stringify(fresh) + '|' + (curDocId() || '');
-  if (soft && sig === shelfSig && libList.length) { libList = fresh; return; }   // nothing changed: keep the cards that are already built, no re-render, no cover flicker
-  shelfSig = sig; libList = fresh;
-  drawShelf();
+  let fresh; try { const r = await call('/api/library'); if (!r.ok) throw 0; fresh = await r.json(); } catch { if (libList.length) return; fresh = []; }
+  if ($('#shelves').childElementCount) await slideDone();
+  if (seq !== renderSeq) return;   // a newer refresh is on its way
+  if (HOST) fresh.forEach(f => { f.cur = f.id === hostDoc.id; });   // parked, the server no longer knows which PDF we were opened over
+  const sig = JSON.stringify(fresh);
+  const old = new Map(libList.map(e => [e.id, e]));
+  fresh = fresh.map(f => Object.assign(old.get(f.id) || {}, f));
+  libList = fresh;
+  if (soft && sig === shelfSig && $('#shelves').childElementCount) return;   // nothing changed
+  shelfSig = sig;
+  drawShelf();   // touches only what differs
 }
 const allTags = () => { const m = new Map(); libList.forEach(e => e.tags.forEach(t => m.set(t, (m.get(t) || 0) + 1))); return [...m].sort((a, b) => a[0].localeCompare(b[0])); };
 /* Collections: a collection is a tag on PDFs. cfg.tagOrder remembers their order (and keeps empty ones); cfg.tagColors their colours. */
@@ -1134,7 +1318,7 @@ const tagList = () => {   // [[name, count], ...] in the person's order; collect
   for (const [t] of used) if (!out.includes(t)) out.push(t);
   return out.map(t => [t, used.get(t) || 0]);
 };
-const NAV_TITLES = { all: 'Library', recent: 'Recently opened', missing: 'Missing files', toread: 'To read', reading: 'Reading', done: 'Finished' };
+const NAV_TITLES = { all: 'Library', recent: 'Recently opened', missing: 'Missing files', toread: 'To read', reading: 'Reading', done: 'Finished', words: 'Words' };
 const STATUS = { toread: 'To read', reading: 'Reading', done: 'Finished' }, STATUS_NEXT = { '': 'toread', toread: 'reading', reading: 'done', done: '' };
 /** Reading status of one or more PDFs: shown at once, then saved. */
 function setStatusIds(ids, st) {
@@ -1151,7 +1335,6 @@ function paintStatus(c, e) {
 }
 /** A status change never rebuilds the shelf (that made every cover flicker). */
 function showStatus(ids) {
-  shelfSig = JSON.stringify(libList) + '|' + (curDocId() || '');   // so the next background refresh sees nothing new
   const nav = navNow(), tag = nav.startsWith('tag:') ? nav.slice(4) : '', filtered = !!(STATUS[nav] || tag);
   for (const id of ids) {
     const e = libList.find(x => x.id === id); if (!e) continue;
@@ -1169,7 +1352,8 @@ function showStatus(ids) {
   drawSidebar(); updateSelBar();
 }
 const navNow = () => cfg.shelfNav && cfg.shelfNav !== 'pinned' ? cfg.shelfNav : 'all';
-function setNav(n) { cfg.shelfNav = n; saveCfg(); $('#shelfScroll').scrollTop = 0; drawShelf(); }
+const inWords = () => navNow() === 'words';   // the same select mode works there, on words instead of PDFs
+function setNav(n) { if ((n === 'words') !== inWords()) setSelMode(false); cfg.shelfNav = n; saveCfg(); $('#shelfScroll').scrollTop = 0; drawShelf(); }
 let dragTag = null;
 
 const sbCollapsed = () => (typeof cfg.sbCollapsed === 'boolean' ? cfg.sbCollapsed : innerWidth < 820);   // until the person chooses, narrow windows start collapsed
@@ -1230,7 +1414,8 @@ function drawSidebar() {
     if (k === 'missing') b.hidden = !miss;
     b.setAttribute('aria-current', nav === k ? 'page' : 'false');
   });
-  const box = $('#sbTags'); box.replaceChildren(); tags.forEach(([t, n]) => box.append(tagItem(t, n, nav === 'tag:' + t)));
+  const box = $('#sbTags'), tagSig = JSON.stringify([tags, nav, cfg.tagColors]);
+  if (box.dataset.sig !== tagSig || box.children.length !== tags.length) { box.dataset.sig = tagSig; box.replaceChildren(...tags.map(([t, n]) => tagItem(t, n, nav === 'tag:' + t))); }
   $('#sbNoTags').hidden = tags.length > 0;
 }
 /* inline name editing inside the sidebar (Electron has no window.prompt) */
@@ -1293,23 +1478,37 @@ function emptyState(icon, title, text, withOpen) {
 /** The Library page is made of movable blocks (widgets.mjs): the "Back to reading" card and the grid of PDFs. A block is a plain wrapper here; widgets.mjs adds its drag handle and places it. */
 const mkBlock = id => { const el = document.createElement('div'); el.className = 'blk'; el.dataset.b = id; const body = document.createElement('div'); body.className = 'blkIn'; el.append(body); return { el, body }; };
 function drawShelf() { drawShelfInner(); widgets && widgets.layoutBlocks(); }
+/* The shelf is never torn down to be redrawn: blocks, sections and cards stay where they are, and only what differs is touched. */
+function syncChildren(parent, want) {
+  const keep = new Set(want);
+  for (const c of [...parent.children]) if (!keep.has(c) && !c.matches('.blkHd,.rh')) c.remove();   // those two belong to widgets.mjs
+  let at = parent.firstElementChild;
+  for (const c of want) {
+    while (at && at.matches('.blkHd,.rh')) at = at.nextElementSibling;
+    if (at === c) at = at.nextElementSibling; else parent.insertBefore(c, at);
+  }
+}
+let kept = null;   // the two blocks and the sections, made once
+const keptParts = () => kept || (kept = { cont: mkBlock('cont'), pdfs: mkBlock('pdfs'), secs: new Map() });
 function drawShelfInner() {
   widgets && widgets.render();
-  const el = $('#shelves'); el.replaceChildren(); if (shelfIO) shelfIO.disconnect();
+  const el = $('#shelves'); if (shelfIO) shelfIO.disconnect();
   const live = new Set(libList.map(e => e.id + ':' + e.tv));
   for (const [k, u] of thumbs) if (!live.has(k)) { URL.revokeObjectURL(u); thumbs.delete(k); }
-  for (const id of [...selected]) if (!libList.some(e => e.id === id)) selected.delete(id);
+  if (!inWords()) for (const id of [...selected]) if (!libList.some(e => e.id === id)) selected.delete(id);
   if (cfg.shelfTag) { cfg.shelfNav = 'tag:' + cfg.shelfTag; cfg.shelfTag = ''; saveCfg(); }   // from 4.9: the old tag filter became the sidebar selection
   const v = ['grid', 'compact', 'list'].includes(cfg.shelfView) ? cfg.shelfView : 'grid';
   el.className = 'v-' + v + (selMode ? ' selmode' : '');
   drawSidebar(); syncShelfBar();
   const nav = navNow(), tag = nav.startsWith('tag:') ? nav.slice(4) : '';
+  $('#shelfMain').classList.toggle('wordsView', nav === 'words');
+  if (nav === 'words') { $('#shelfTitleT').textContent = 'Words'; $('#shelfMissing').hidden = true; updateSelBar(); words.draw(el, shelfQ); return; }
   const miss = libList.filter(e => !e.exists).length, mb = $('#shelfMissing'); mb.hidden = !(nav === 'missing' && miss); mb.textContent = `Remove all ${miss}`;
   $('#shelfTitleT').textContent = tag || NAV_TITLES[nav] || 'Library';
   updateSelBar();
   if (!libList.length) { $('#shelfTitleN').textContent = '0'; el.innerHTML = emptyState('☾', 'Your bookshelf is empty', 'PDFs you open will appear here, with your place in each one saved.<br>You can also drop a PDF anywhere on this window.', true); const o = $('#emptyOpen'); if (o) o.onclick = pickFile; return; }
   let base;
-  if (nav === 'recent') base = [...libList].sort(CMP.recent).slice(0, 20);
+  if (nav === 'recent') base = libList.filter(e => e.opened).sort(CMP.recent).slice(0, 20);
   else if (nav === 'missing') base = libList.filter(e => !e.exists);
   else if (STATUS[nav]) base = libList.filter(e => e.status === nav);
   else if (tag) base = libList.filter(e => e.tags.includes(tag));
@@ -1324,48 +1523,80 @@ function drawShelfInner() {
     else el.innerHTML = emptyState('✓', 'No missing files', 'Every PDF on your shelf was found.');
     return;
   }
+  const parts = keptParts(), blocks = [];
   if (nav === 'all' && !q.length) {   // stays visible in select mode too: nothing on the shelf may jump when you start selecting
-    const last = libList.filter(e => e.exists).sort(CMP.recent)[0];
-    if (last && !cfg.contHidden) { const bc = mkBlock('cont'); bc.body.append(continueCard(last)); el.append(bc.el); }
+    const last = libList.filter(e => e.exists && e.opened).sort(CMP.recent)[0];
+    if (last && !cfg.contHidden) { syncChildren(parts.cont.body, [reuseCard(builtCont, last, continueCard)]); blocks.push(parts.cont.el); }
   }
-  const bp = mkBlock('pdfs'); el.append(bp.el);
-  const rest = sortList(vis), key = sortKey();
+  blocks.push(parts.pdfs.el);
+  const rest = sortList(vis), key = sortKey(), secs = [];
   if (key === 'recent' && cfg.shelfGroup !== false && nav !== 'missing') {
-    const t0 = new Date().setHours(0, 0, 0, 0), D = 864e5, groups = [['Today', e => e.opened >= t0], ['Yesterday', e => e.opened >= t0 - D], ['This week', e => e.opened >= t0 - 6 * D], ['Earlier', () => true]];
-    let left = rest; for (const [name, f] of groups) { const g = left.filter(f); left = left.filter(e => !f(e)); if (g.length) addShelf(bp.body, name, g); }
-  } else addShelf(bp.body, null, rest);
+    const t0 = new Date().setHours(0, 0, 0, 0), D = 864e5, groups = [['Today', e => (e.opened || e.added) >= t0], ['Yesterday', e => (e.opened || e.added) >= t0 - D], ['This week', e => (e.opened || e.added) >= t0 - 6 * D], ['Earlier', () => true]];
+    let left = rest; for (const [name, f] of groups) { const g = left.filter(f); left = left.filter(e => !f(e)); if (g.length) secs.push(shelfSection(name, g)); }
+  } else secs.push(shelfSection(null, rest));
+  syncChildren(parts.pdfs.body, secs);
+  syncChildren(el, blocks);
 }
-function addShelf(el, title, items, opts = {}) {
-  const sec = document.createElement('section'); sec.className = 'shelf';
-  if (title) sec.innerHTML = `<h2>${esc(title)} <b>${items.length}</b></h2>`;
-  const row = document.createElement('div'); row.className = 'row' + (opts.strip ? ' strip' : '');
-  items.forEach(e => row.append(makeCard(e))); sec.append(row); el.append(sec);
+function shelfSection(title, items) {
+  const { secs } = keptParts(); let sec = secs.get(title || '');
+  if (!sec) {
+    sec = document.createElement('section'); sec.className = 'shelf';
+    if (title) sec.innerHTML = `<h2>${esc(title)} <b></b></h2>`;
+    const row = document.createElement('div'); row.className = 'row'; sec.append(row); secs.set(title || '', sec);
+  }
+  const n = sec.querySelector('h2 b'); if (n && n.textContent !== String(items.length)) n.textContent = items.length;
+  syncChildren(sec.querySelector('.row'), items.map(e => { const c = reuseCard(builtCards, e, makeCard); c.classList.toggle('sel', selected.has(e.id)); return c; }));
+  return sec;
+}
+const coverQueue = []; let coversBusy = 0;
+function coverAhead(host) {
+  coverQueue.push(host);
+  const next = () => { while (coversBusy < 4 && coverQueue.length) { coversBusy++; Promise.resolve(coverQueue.shift()._load?.()).finally(() => { coversBusy--; next(); }); } };
+  queueMicrotask(next);
 }
 function attachCover(cv, e, host) {
   const hue = hueOf(e.name); cv.style.background = `linear-gradient(150deg,hsl(${hue} 38% 30%),hsl(${hue} 46% 14%))`;
   if (!e.tv) return;
   const key = e.id + ':' + e.tv, put = u => { const im = new Image(); im.alt = ''; im.draggable = false; im.onload = () => { cv.querySelector('.ph')?.remove(); cv.prepend(im); }; im.src = u; };
   if (thumbs.has(key)) put(thumbs.get(key));
-  else { host._load = () => call('/api/thumb?id=' + e.id).then(r => r.ok ? r.blob() : null).then(b => { if (b) { const u = URL.createObjectURL(b); thumbs.set(key, u); put(u); } }).catch(() => {}); io().observe(host); }
+  else { host._load = () => host._job || (host._job = call('/api/thumb?id=' + e.id).then(r => r.ok ? r.blob() : null).then(b => { if (b) { const u = URL.createObjectURL(b); thumbs.set(key, u); put(u); } }).catch(() => {})); if (HOST) coverAhead(host); else io().observe(host); }
 }
-function continueCard(e) {
+/* A redraw reuses every card that would look the same, and a changed card takes over the cover picture already on screen. */
+const builtCards = new WeakMap(), builtCont = new WeakMap();   // entry -> { key, el }
+function reuseCard(cache, e, build) {
+  const key = JSON.stringify([e, cfg.shelfSort, cfg.shelfView, !!(e.cur && hasDoc()), e.opened ? ago(e.opened) : '']), was = cache.get(e);
+  if (was && was.key === key) {
+    const el = was.el; el.classList.remove('ld', 'dragging', 'dropbefore');
+    if (el._load && !HOST && !el.querySelector('.cv img')) io().observe(el);   // its cover had not come into view yet
+    return el;
+  }
+  const el = build(e, was && was.el.querySelector('.cv img'), was && JSON.parse(was.key)[0].tv === e.tv);
+  cache.set(e, { key, el });
+  return el;
+}
+function keepCover(cv, e, host, img, same) {
+  if (!img || !same) return attachCover(cv, e, host);
+  attachCover(cv, { ...e, tv: 0 }, host);   // background colour only
+  cv.querySelector('.ph')?.remove(); cv.prepend(img);
+}
+function continueCard(e, img, same) {
   const d = document.createElement('div'), pct = pctOf(e), back = e.cur && hasDoc(); d.className = 'cont';
   const info = e.pages > 1 ? `Page ${e.page || 1} of ${e.pages} · ${pct}% · ${ago(e.opened)}` : ago(e.opened);
   d.innerHTML = `<div class="cv"><span class="ph">${esc(initialsOf(e.name))}</span></div><div class="cbody"><div class="ck">${back ? 'Back to reading' : 'Continue reading'}</div><div class="cn">${esc(e.name.replace(/\.pdf$/i, ''))}</div><div class="ci">${esc(info)}</div>${pct ? `<div class="cbar"><i style="width:${pct}%"></i></div>` : ''}</div><button class="hb">${back ? 'Back' : 'Continue'}</button>`;
-  attachCover(d.querySelector('.cv'), e, d);
+  keepCover(d.querySelector('.cv'), e, d, img, same);
   d.onclick = () => { whoosh(); openAnimStart(d); openEntry(e); };
   return d;
 }
-function makeCard(e) {
+function makeCard(e, img, same) {
   const c = document.createElement('div'); c.className = 'card' + (e.exists ? '' : ' gone') + (selected.has(e.id) ? ' sel' : ''); c.tabIndex = 0; c.dataset.id = e.id; c.draggable = true;
   const pct = pctOf(e);
   c.title = [e.name, e.dir, e.pages ? e.pages + (e.pages === 1 ? ' page' : ' pages') : '', e.size ? fmtSize(e.size) : '', e.pages && e.page > 1 ? 'Last read: page ' + e.page : '', e.tags.length ? 'Collections: ' + e.tags.join(', ') : '', e.exists ? '' : '(file not found)'].filter(Boolean).join('\n');
-  const sub = !e.exists ? 'File not found' : cfg.shelfSort === 'count' ? `${e.count} time${e.count === 1 ? '' : 's'} · ${ago(e.opened)}` : e.pages > 1 && e.page > 0 ? `Page ${e.page}/${e.pages} · ${ago(e.opened)}` : ago(e.opened);
+  const sub = !e.exists ? 'File not found' : !e.opened ? 'Not opened yet' : cfg.shelfSort === 'count' ? `${e.count} time${e.count === 1 ? '' : 's'} · ${ago(e.opened)}` : e.pages > 1 && e.page > 0 ? `Page ${e.page}/${e.pages} · ${ago(e.opened)}` : ago(e.opened);
   c.innerHTML = `<div class="cv"><span class="ph">${esc(initialsOf(e.name))}</span>${e.cur && hasDoc() ? '<div class="cnow">OPEN NOW</div>' : ''}<button class="cst nosnd" data-s="${e.status || ''}" title="${e.status ? 'Reading status: ' + STATUS[e.status] + ' (click to change)' : 'Set a reading status'}">${e.status ? STATUS[e.status] : '+ Status'}</button>${pct ? `<div class="cp"><i style="width:${pct}%"></i></div>` : ''}${e.exists ? '' : '<button class="cl nosnd" title="Find this PDF on your computer">Locate…</button>'}<span class="csel" aria-hidden="true">✓</span></div>`
     + `<button class="cx nosnd" title="Remove from this list">✕</button>`
     + `<div class="ct">${esc(e.name.replace(/\.pdf$/i, ''))}</div><div class="cm">${esc(sub)}</div><div class="cd">${esc([e.dir, e.size ? fmtSize(e.size) : '', e.pages ? e.pages + (e.pages === 1 ? ' page' : ' pages') : '', cfg.shelfView === 'list' && e.status ? STATUS[e.status] : ''].filter(Boolean).join(' · '))}</div>`;
   paintStatus(c, e);
-  attachCover(c.querySelector('.cv'), e, c);
+  keepCover(c.querySelector('.cv'), e, c, img, same);
   const open = () => { whoosh(); openAnimStart(c); openEntry(e); };
   c.onclick = ev => {
     if (ev.target.closest('.cst')) { ev.stopPropagation(); setStatusIds([e.id], STATUS_NEXT[e.status || '']); return; }
@@ -1426,15 +1657,19 @@ async function applyTag(ids, tag, on) {
 
 /* ---- select mode ---- */
 /* Switching select mode on or off must not rebuild the shelf (that reloaded every cover and made the layout jump): it only flips a class. */
+const selItems = () => [...document.querySelectorAll('#shelves .card, #shelves .wordItem')];   // only one kind is on the shelf at a time
+const selKey = c => c.dataset.id ?? c.dataset.k;
+function paintSel() { for (const c of selItems()) c.classList.toggle('sel', selected.has(selKey(c))); }
 function setSelMode(on) {
-  selMode = on; if (!on) { selected.clear(); document.querySelectorAll('#shelves .card.sel').forEach(c => c.classList.remove('sel')); }
-  closeShelfPopups(); $('#shelves').classList.toggle('selmode', on); syncShelfBar(); updateSelBar();
+  selMode = on; if (!on) selected.clear();
+  closeShelfPopups(); $('#shelves').classList.toggle('selmode', on); paintSel(); syncShelfBar(); updateSelBar();
 }
-function toggleSel(id) { selected.has(id) ? selected.delete(id) : selected.add(id); const c = document.querySelector(`.card[data-id="${id}"]`); if (c) c.classList.toggle('sel', selected.has(id)); updateSelBar(); }
+function toggleSel(id) { selected.has(id) ? selected.delete(id) : selected.add(id); paintSel(); updateSelBar(); }
 function updateSelBar() {
-  const bar = $('#selBar'), n = selected.size; bar.hidden = !(selMode && homeOpen);
-  $('#selCount').textContent = n ? n + ' selected' : 'Click PDFs or drag a box over them';
-  ['selTag', 'selDel'].forEach(id => $('#' + id).disabled = !n);
+  const bar = $('#selBar'), n = selected.size, w = inWords(); bar.hidden = !(selMode && homeOpen);
+  $('#selCount').textContent = n ? n + ' selected' : w ? 'Click words or drag a box over them' : 'Click PDFs or drag a box over them';
+  $('#selTag').hidden = w; $('#selExport').hidden = !w; $('#selDel').textContent = w ? 'Delete' : 'Remove';
+  ['selTag', 'selExport', 'selDel'].forEach(id => $('#' + id).disabled = !n);
 }
 $('#shelfSelect').onclick = () => setSelMode(!selMode);
 /* The sidebar takes its new width in one layout, then only transforms and clipping move, so the covers are not re-laid out on every frame. */
@@ -1475,23 +1710,23 @@ addEventListener('resize', () => { if (homeOpen) syncShelfBar(); });
 $('#sbAddTag').onclick = newTag;
 document.querySelectorAll('#sbNav .sbItem[data-nav]').forEach(b => b.onclick = () => setNav(b.dataset.nav));
 addEventListener('drop', () => clearDropMarks(), true);
-$('#shelfScroll').addEventListener('click', ev => { if (selMode && !ev.target.closest('.card,.cont,button,input,select,a')) setSelMode(false); });   // click the empty background to leave select mode
+$('#shelfScroll').addEventListener('click', ev => { if (selMode && !ev.target.closest('.card,.cont,.wordItem,button,input,select,a')) setSelMode(false); });   // click the empty background to leave select mode
 
 /* ---- drag a rectangle over the covers to select many at once (like Explorer or the desktop) ----
-   Press on empty shelf space and drag: every cover the box touches is selected, and select mode switches on by itself.
+   Press on empty shelf space and drag: every cover (or word) the box touches is selected, and select mode switches on by itself.
    Ctrl / Shift keeps what is already selected. Dragging near the top or bottom edge scrolls. Esc cancels. A plain click on the
    background still just leaves select mode, as before. */
 const marquee = (() => {
   const area = $('#shelfScroll'), box = document.createElement('div');
   box.id = 'marquee'; box.hidden = true; box.setAttribute('aria-hidden', 'true'); area.append(box);
-  const SKIP = '.card,.cont,button,input,select,textarea,a,label,.wd,.blkHd,.rh,#marquee';
+  const SKIP = '.card,.cont,.wordItem,.wordStat,button,input,select,textarea,a,label,.wd,.blkHd,.rh,#marquee';   // .wordItem: a definition stays selectable text
   let st = null, swallow = false, swallowT = 0;
   const content = (cx, cy) => { const r = area.getBoundingClientRect(); return [cx - r.left + area.scrollLeft, cy - r.top + area.scrollTop]; };
   function measure() {
     const r = area.getBoundingClientRect();
-    st.rects = [...document.querySelectorAll('#shelves .card')].map(c => {
+    st.rects = selItems().map(c => {
       const q = c.getBoundingClientRect(), l = q.left - r.left + area.scrollLeft, t = q.top - r.top + area.scrollTop;
-      return { c, id: c.dataset.id, l, t, r: l + q.width, b: t + q.height };
+      return { c, id: selKey(c), l, t, r: l + q.width, b: t + q.height };
     });
   }
   function begin() {
@@ -1499,7 +1734,7 @@ const marquee = (() => {
     st.before = new Set(selected);
     st.keep = st.add ? new Set(selected) : new Set();
     const top = area.scrollTop;
-    if (!selMode) setSelMode(true);   // switches select mode on (this rebuilds the covers)
+    if (!selMode) setSelMode(true);   // switches select mode on
     area.scrollTop = top;
     area.classList.add('marqueeing'); document.body.classList.add('marqueeing');
     measure();
@@ -1560,14 +1795,22 @@ const marquee = (() => {
   return { active: () => !!(st && st.moved) };
 })();
 function selectAllVisible() {   // Ctrl+A on the shelf
-  const vis = [...document.querySelectorAll('#shelves .card')].map(c => c.dataset.id);
+  const vis = selItems().map(selKey);
   if (!vis.length) return;
   vis.forEach(id => selected.add(id)); setSelMode(true);
-  document.querySelectorAll('#shelves .card').forEach(c => c.classList.add('sel')); updateSelBar();
 }
-$('#selAll').onclick = () => { const vis = [...document.querySelectorAll('#shelves .card')].map(c => c.dataset.id); const allOn = vis.every(id => selected.has(id)); vis.forEach(id => allOn ? selected.delete(id) : selected.add(id)); drawShelf(); };
+$('#selAll').onclick = () => { const vis = selItems().map(selKey); const allOn = vis.every(id => selected.has(id)); vis.forEach(id => allOn ? selected.delete(id) : selected.add(id)); paintSel(); updateSelBar(); };
 $('#selTag').onclick = ev => openTagPop([...selected], ev.currentTarget.getBoundingClientRect().left, ev.currentTarget.getBoundingClientRect().top, true);
-$('#selDel').onclick = async () => { const ids = [...selected]; if (ids.length && await askForget(ids)) forgetIds(ids); };
+async function forgetWords(keys) {
+  const n = keys.length, names = words.names(keys);
+  if (!await askDelete({ title: n === 1 ? `Delete “${names[0]}”?` : `Delete ${n} words?`, lead: 'These leave your word list:',
+    items: names.length > 8 ? [...names.slice(0, 8), `…and ${names.length - 8} more`] : names, keep: 'Your PDFs are not touched.',
+    phrase: n === 1 ? '' : `I want to delete ${n} words`, action: n === 1 ? 'Delete word' : `Delete ${n} words` })) return;
+  if (!await words.remove(keys)) return;
+  playSound('delete'); keys.forEach(k => selected.delete(k)); updateSelBar(); drawShelf();
+}
+$('#selDel').onclick = async () => { const ids = [...selected]; if (!ids.length) return; if (inWords()) forgetWords(ids); else if (await askForget(ids)) forgetIds(ids); };
+$('#selExport').onclick = () => words.download(true, [...selected]);
 $('#selDone').onclick = () => setSelMode(false);
 $('#shelfMissing').onclick = async () => {
   const gone = libList.filter(e => !e.exists), n = gone.length;
@@ -1683,8 +1926,9 @@ document.querySelectorAll('#shelfViews button').forEach(b => b.onclick = () => {
 $('#shelfSize').oninput = e => { cfg.shelfSize = +e.target.value; $('#shelves').style.setProperty('--cw', cfg.shelfSize + 'px'); saveCfg(); };
 $('#shelfGroup').onclick = () => { cfg.shelfGroup = cfg.shelfGroup === false; saveCfg(); drawShelf(); };
 addEventListener('keydown', e => {   // on the shelf, typing searches; Ctrl+F jumps to the search box
-  if (!homeOpen || !$('#set').hidden || !$('#keys').hidden) return;
-  const t = e.target, typing = /^(TEXTAREA|INPUT|SELECT)$/.test(t.tagName) && t.type !== 'range', s = $('#shelfSearch');
+  if (!homeOpen || confirmOpen() || !$('#set').hidden || !$('#keys').hidden) return;
+  const t = e.target, typing = /^(TEXTAREA|INPUT|SELECT|OPTION)$/.test(t.tagName) && t.type !== 'range', s = $('#shelfSearch');
+  if (t.tagName === 'OPTION') return;   // an open dropdown closes itself on Esc
   if (e.key === 'Escape') {
     if (!$('#ctx').hidden || !$('#tagPop').hidden) { closeShelfPopups(); e.stopPropagation(); e.preventDefault(); }
     else if (t === s && s.value) { s.value = ''; shelfQ = ''; drawShelf(); e.stopPropagation(); e.preventDefault(); }
@@ -1698,6 +1942,17 @@ addEventListener('keydown', e => {   // on the shelf, typing searches; Ctrl+F ju
   e.stopPropagation(); s.focus();   // the typed character lands in the search box
 }, true);
 shelfReady = true;
+/* The window says when the library, the settings or the reading log were written. A hidden Library view takes it in right away, so it is ready before it is opened. */
+function shelfNews() {
+  clearTimeout(shelfNews.t);
+  shelfNews.t = setTimeout(async () => {
+    if (!HOST && !homeOpen) return;
+    await slideDone();
+    renderShelf(true).catch(() => {}); widgets && widgets.update();
+  }, 150);
+}
+if (HOST) window.shelfHost?.onChanged?.(shelfNews); else window.tabbar?.onLibraryChanged?.(shelfNews);
+if (HOST) setTimeout(() => renderShelf(true).catch(() => {}), 0);   // build the hidden Library view's cards before its first opening
 function openEntry(e) { return lockOpen(() => openEntryNow(e)); }
 async function openEntryNow(e) {
   if (!e.exists) { status('File not found – it was moved or deleted (✕ removes it from the list)', 'bad'); return; }
@@ -1778,10 +2033,11 @@ async function load(buf, name, id, revision, externalChanged = false) {
   origBytes = bytes; pdfSession = nextSession; pageEditSeq = Object.create(null); metaSeq = 0; fname = name; docId = id || null; docRevision = revision || null;
   externalChangeOnLoad = !!(externalChanged || (u && u.externalChanged));
   invalidMetadataOnLoad = !!(u && u.invalidMetadata) || !!(u && u.rejectedAnnotations);
-  recoveryMode = false; noSave = enc || viewOnly; pdfDoc = doc;
+  recoveryMode = false; encDoc = enc; noSave = enc || viewOnly; pdfDoc = doc;
   if (useWorkerRender) { ensureWorker(1); postDocToWorkers(); }   // the rest join after page 1 is painted (growWorkers)
   if (old && old !== doc) { try { Promise.resolve(old.destroy()).catch(() => {}); } catch {} }   // frees the old pdf.js worker and its memory
   pagesEl.innerHTML = ''; ann = items;
+  setTimeout(words.tryJump, 500);   // opened from Library > Words
   let loadedTextPixels = 0;
   for (const key of Object.keys(ann)) {
     if (!/^\d+$/.test(key) || Number(key) >= sizes.length) { delete ann[key]; continue; }
@@ -1823,7 +2079,7 @@ async function load(buf, name, id, revision, externalChanged = false) {
   progSent = 0; progId = null;
   if (resumePage > 1 && resumePage <= n) { view.scrollTop = pages[resumePage - 1].el.offsetTop + pagesEl.offsetTop - 8; updatePage(); }   // pick up where you left off
   resumePage = 0;
-  if (noSave) status(viewOnly ? 'View only – this PDF is open in another tab' : 'Encrypted PDF – you can read it, but marks cannot be saved', 'bad');
+  if (noSave) status(viewOnly ? 'View only – click here to edit this copy' : 'Encrypted PDF – you can read it, but marks cannot be saved', 'bad');
   else if (externalChangeOnLoad) status('This PDF changed outside Noor Read. Its visible content is preserved; older marks are no longer editable.', 'bad');
   else if (invalidMetadataOnLoad) status('Some invalid Noor Read annotation metadata was ignored. The visible PDF was preserved.', 'bad');
   else status(cfg.as ? 'Autosave on' : 'Autosave off', cfg.as ? 'ok' : '');
@@ -1869,6 +2125,7 @@ async function fillRemainingSizes(myGen, doc, n0) {
 /* ---------- layout, zoom, rendering ---------- */
 const fitScale = () => Math.min(2.2, (view.clientWidth - 48) / Math.max(...pages.map(p => p.w)));
 function applySizes() {
+  zoomDrop();
   pagesEl.style.setProperty('--scale-factor', scale);   // inherited by every text layer
   pages.forEach(p => { p.el.style.width = p.w * scale + 'px'; p.el.style.height = p.h * scale + 'px'; });
   $('#zfit').textContent = Math.round(scale * 100) + '%';
@@ -1885,11 +2142,71 @@ function setScale(s, isFit, cx, cy) {
   view.scrollLeft += n.left + u * scale - cx; view.scrollTop += n.top + v * scale - cy;
   clearTimeout(zt); zt = setTimeout(() => { zt = 0; rerender(); }, 150);
 }
-let zf = 1, zx = 0, zy = 0, zr = 0;   // zoom requests are merged into one step per frame, anchored at the cursor / fingers
-function zoomBy(f, cx, cy) {
-  zf *= f; zx = cx; zy = cy;
-  if (!zr) zr = requestAnimationFrame(() => { zr = 0; const k = zf; zf = 1; setScale(scale * k, false, zx, zy); });
+/* While a zoom is in motion the pages are NOT laid out again: each page near the screen is moved and scaled as a picture (a transform, which the GPU
+   does on its own), to exactly where the real layout will put it, with the same unscaled gaps. So nothing shifts when the real sizes and the sharp
+   pages follow. `smooth` eases towards the target (wheel notches, buttons, keys); without it the pictures follow the fingers exactly. */
+let zg = null, zr = 0;
+function zoomDrop() {
+  if (!zg) return;
+  cancelAnimationFrame(zr); zr = 0;
+  zg.moved.forEach(el => { el.style.transform = el.style.transformOrigin = ''; });
+  zg = null;
 }
+// Where everything will be once laid out at scale `s`: the scroll position, and each page's place inside #pages.
+function zoomPlan(g, s) {
+  const dpr = devicePixelRatio || 1, snap = v => Math.round(v * dpr) / dpr;
+  const tops = []; let y = g.pad.t;
+  for (const p of pages) { tops.push(y); y += p.h * s + g.gap; }
+  const height = y - g.gap + g.pad.b, width = Math.max(view.clientWidth, g.maxW * s + g.pad.l + g.pad.r);
+  const left = i => (width - pages[i].w * s) / 2;
+  const st = snap(Math.max(0, Math.min(g.base + height - view.clientHeight, g.base + tops[g.i] + g.v * s - g.dy)));
+  const sl = snap(Math.max(0, Math.min(width - view.clientWidth, left(g.i) + g.u * s - g.dx)));
+  return { tops, left, st, sl };
+}
+function zoomEnd() {
+  if (!zg) return;
+  const g = zg, plan = zoomPlan(g, g.cur);
+  zoomDrop();
+  scale = g.cur; fit = false; dbgT('zoom', 100, 'zoom', { scale: +scale.toFixed(3), fit }); applySizes();
+  view.scrollTop = plan.st; view.scrollLeft = plan.sl;
+  clearTimeout(zt); zt = setTimeout(() => { zt = 0; rerender(); }, 150);
+}
+function zoomBy(f, cx, cy, smooth) {
+  if (!pdfDoc || !pages.length) return;
+  const vr = view.getBoundingClientRect();
+  if (cx == null) { cx = vr.left + view.clientWidth / 2; cy = vr.top + view.clientHeight / 2; }
+  if (zg && Math.hypot(cx - zg.cx, cy - zg.cy) > 40) zoomEnd();   // zooming about another spot: settle this one first
+  if (!zg) {
+    if (editor) editor.blur();
+    let i = pages.findIndex(p => p.el.getBoundingClientRect().bottom > cy); if (i < 0) i = pages.length - 1;
+    const r = pages[i].el.getBoundingClientRect(), cs = getComputedStyle(pagesEl);
+    zg = { s0: scale, cur: scale, to: scale, cx, cy, i, u: (cx - r.left) / scale, v: (cy - r.top) / scale, dx: cx - vr.left, dy: cy - vr.top,
+      base: pagesEl.offsetTop, gap: parseFloat(cs.rowGap) || 0, pad: { t: parseFloat(cs.paddingTop), b: parseFloat(cs.paddingBottom), l: parseFloat(cs.paddingLeft), r: parseFloat(cs.paddingRight) },
+      maxW: Math.max(...pages.map(p => p.w)), at: pages.map(p => [p.el.offsetLeft, p.el.offsetTop, p.el.offsetHeight]), moved: new Set(), t: performance.now() };
+  }
+  zg.to = Math.max(.25, Math.min(5, zg.to * f)); zg.smooth = !!smooth && AMS() > 0; zg.last = performance.now();
+  if (!zr) zr = requestAnimationFrame(zoomFrame);
+}
+function zoomFrame(now) {
+  zr = 0; const g = zg; if (!g) return;
+  const dt = Math.max(0, Math.min(48, now - g.t)); g.t = now;
+  g.cur = g.smooth ? g.cur * Math.pow(g.to / g.cur, 1 - Math.exp(-dt / 55)) : g.to;
+  if (Math.abs(g.to / g.cur - 1) < .002) g.cur = g.to;
+  const plan = zoomPlan(g, g.cur), k = g.cur / g.s0, top = view.scrollTop, h = view.clientHeight;
+  for (let i = 0; i < pages.length; i++) {
+    const [x0, y0, h0] = g.at[i], el = pages[i].el;
+    // the page's place on screen (in #view's own coordinates) now and after the zoom
+    const y1 = plan.tops[i] - plan.st + g.base, now0 = y0 + g.base - top;
+    const near = (y1 < h * 1.5 && y1 + pages[i].h * g.cur > -h / 2) || (now0 < h * 1.5 && now0 + h0 > -h / 2);
+    if (!near && !g.moved.has(el)) continue;
+    g.moved.add(el); el.style.transformOrigin = '0 0';
+    el.style.transform = `translate(${plan.left(i) - plan.sl - (x0 - view.scrollLeft)}px,${y1 - now0}px) scale(${k})`;
+  }
+  $('#zfit').textContent = Math.round(g.cur * 100) + '%';
+  if (g.cur === g.to && now - g.last > 160) return zoomEnd();
+  zr = requestAnimationFrame(zoomFrame);
+}
+view.addEventListener('pointerdown', zoomEnd, true);   // drawing and selecting need the real layout
 function cancelRender(P) {
   if (P.task) { try { P.task.cancel(); } catch {} }
   if (P.reqId != null) {
@@ -1936,9 +2253,11 @@ function rerender() {
 }
 function schedule(P) {
   if ((P.on && !P.stale) || P.busy || P.queued) return;
-  P.queued = true; rq.push(P); pump();
+  P.queued = true; rq.push(P);
+  queueMicrotask(pump);   // after the whole batch is queued, so the page on screen is picked first, not whichever was reported first
 }
 function pump() {
+  if (zg) return;   // zooming: pages are drawn once, at the size it ends on
   if (scrollingFast()) return;   // mid-fling: the pages would be scrolled past before they appear. Resumes the moment scrolling slows or stops
   const conc = animBusy() ? 1 : (useWorkerRender && rWorkers.length ? Math.min(RQ_CONCURRENCY, rWorkers.length) : RQ_CONCURRENCY);   // one page at a time while the shelf moves
   while (rqActive < conc && rq.length) {
@@ -2106,11 +2425,12 @@ pg.onchange = () => {
 };
 view.addEventListener('wheel', e => {
   if (!e.ctrlKey) {
+    zoomEnd();
     return;   // plain wheel / touchpad scrolling is always NATIVE (Chromium scrolls on its own compositor thread, so it stays smooth even when the page is busy)
   }
   if (e.cancelable) e.preventDefault();
   const d = e.deltaMode ? e.deltaY * 33 : e.deltaY, notch = Math.abs(d) >= 50 && Number.isInteger(d);   // mouse wheel notch vs touchpad pinch
-  zoomBy(notch ? (d < 0 ? 1.1 : 1 / 1.1) : Math.exp(-Math.max(-30, Math.min(30, d)) * cfg.zs / 1000), e.clientX, e.clientY);
+  zoomBy(notch ? (d < 0 ? 1.1 : 1 / 1.1) : Math.exp(-Math.max(-30, Math.min(30, d)) * cfg.zs / 1000), e.clientX, e.clientY, notch);
 }, { passive: /Electron/.test(navigator.userAgent) });   // a blocking wheel listener makes every scroll wait for this thread; Electron has no native Ctrl+wheel zoom to block
 const tp = new Map(); let pd = 0;   // touchscreen two-finger pinch (damped)
 view.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') { tp.set(e.pointerId, e); pd = 0; } });
@@ -2121,8 +2441,8 @@ view.addEventListener('pointermove', e => {
 });
 ['pointerup', 'pointercancel'].forEach(n => view.addEventListener(n, e => { tp.delete(e.pointerId); pd = 0; }));
 addEventListener('resize', () => { if (fit && pdfDoc && !homeOpen) { clearTimeout(rz); rz = setTimeout(() => { if (homeOpen || performance.now() < noFitUntil) return; const f = fitScale(); if (Math.abs(f - scale) / scale > .005) setScale(f, true); }, 150); } });   // while the shelf is open the PDF underneath is not re-laid out, so nothing jumps or re-renders when you come back
-$('#zin').onclick = () => setScale(scale * 1.15);
-$('#zout').onclick = () => setScale(scale / 1.15);
+$('#zin').onclick = () => zoomBy(1.15, null, null, true);
+$('#zout').onclick = () => zoomBy(1 / 1.15, null, null, true);
 $('#zfit').onclick = () => setScale(fitScale(), true);
 
 /* ---------- annotations ---------- */
@@ -2133,11 +2453,9 @@ function measure(it) {
   if (ln.length > ANNOTATION_LIMITS.maxTextLines || ln.some(line => line.length > ANNOTATION_LIMITS.maxTextLineLength)) {
     throw new Error('Text annotation has too many lines or an overlong line');
   }
-  mctx.font = `${it.s * 4}px ${FONT}`;
-  let maxWidth = 0;
-  for (const line of ln) maxWidth = Math.max(maxWidth, mctx.measureText(line).width);
-  it.bw = maxWidth / 4;
-  it.bh = ln.length * it.s * LH;
+  const L = layoutNote(mctx, it.text, it.s * 4, FONT, LH);
+  it.bw = L.w / 4;
+  it.bh = L.h / 4;
   const rasterWidth = Math.ceil(it.bw * 4) + 8;
   const rasterHeight = Math.ceil(it.bh * 4) + 4;
   const pixels = rasterWidth * rasterHeight;
@@ -2149,8 +2467,8 @@ function measure(it) {
 function drawItem(g, it, k) {
   if (it.t === 'hr') { g.globalAlpha = cfg.ha; g.fillStyle = it.c; g.beginPath(); it.r.forEach(([x, y, w, h]) => g.rect(x * k, y * k, w * k, h * k)); g.fill(); return; }
   if (it.t === 'text') {
-    g.globalAlpha = 1; g.fillStyle = it.c; g.textBaseline = 'top'; g.font = `${it.s * k}px ${FONT}`;
-    it.text.split('\n').forEach((l, i) => g.fillText(l, it.x * k, (it.y + i * it.s * LH + it.s * (LH - 1) / 2) * k));
+    g.globalAlpha = 1; g.fillStyle = it.c;
+    layoutNote(g, it.text, it.s * k, FONT, LH).draw(it.x * k, it.y * k);
     return;
   }
   g.globalAlpha = it.t === 'hl' ? cfg.ha : 1; g.strokeStyle = it.c; g.lineWidth = it.w * k; g.lineCap = g.lineJoin = 'round';
@@ -2319,6 +2637,10 @@ function commitNote() {   // save the note text if the note box is open (Done bu
   fnote.hidden = true;
 }
 $('#fnoteDone').onclick = e => { e.stopPropagation(); commitNote(); };
+$('#fmDef').onclick = e => {
+  e.stopPropagation(); if (!fSel?.word) return;
+  const { word, at } = fSel; closeFmenu(); lastLk = { t: '', at: 0 }; lookupWord(word, ...at);
+};
 $('#fmDel').onclick = e => {
   e.stopPropagation(); if (!fSel) return;
   if (fSel.flag) { fSel.flag(); return closeFmenu(); }
@@ -2332,49 +2654,144 @@ addEventListener('pointerdown', e => { if (fSel && !e.target.closest('#fmenu,#fs
 addEventListener('scroll', e => { if (!(e.target.closest && e.target.closest('#fnote,#fswatches'))) closeFmenu(); }, true);
 addEventListener('resize', closeFmenu);
 
-// Right-click, or a two-finger click on a trackpad, fires the browser's "contextmenu" event — that's the
-// one and only desktop trigger for the floating menu, so a plain single click never opens it.
-pagesEl.addEventListener('contextmenu', e => {
-  const pageEl = e.target.closest('.page');
-  if (pageEl) {
-    const P = pages[+pageEl.dataset.i], b = pageEl.getBoundingClientRect();
-    const it = findHit(P, (e.clientX - b.left) / scale, (e.clientY - b.top) / scale, 6);
-    if (it) { e.preventDefault(); openFmenu([{ P, it }], e.clientX, e.clientY); return; }
-    const flag = window.flagAt?.(P.i, (e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height);
-    if (flag) { e.preventDefault(); closeFmenu(); fSel = { flag }; for (const c of fmenu.children) c.style.display = c.id === 'fmDel' ? '' : 'none'; place(fmenu, e.clientX, e.clientY); return; }
-  }
-  if (tool === 'hl') e.preventDefault();   // still suppress the native menu while actively highlighting
+// The word under the pointer, whichever tool is on (drawing tools put the ink canvas on top of the text).
+function wordUnder(pageEl, x, y) {
+  const was = pagesEl.className, ink = pageEl.querySelector('.ink');
+  pagesEl.className = 'sel'; if (ink) ink.style.pointerEvents = 'none';
+  try { return wordAtPoint(x, y); } finally { pagesEl.className = was; if (ink) ink.style.pointerEvents = ''; }
+}
+function openMarkMenu(P, it, cx, cy, word) {
+  openFmenu([{ P, it }], cx, cy);
+  fSel.word = word; fSel.at = [cx, cy];
+  $('#fmDef').style.display = $('#fmDefSep').style.display = word ? '' : 'none';
+  place(fmenu, cx, cy);
+}
+function openFlagMenu(flag, cx, cy) {
+  closeFmenu(); fSel = { flag };
+  for (const c of fmenu.children) c.style.display = c.id === 'fmDel' ? '' : 'none';
+  place(fmenu, cx, cy);
+}
+// Right-click (or a two-finger click on a trackpad) on the PDF: a mark opens its own menu, a word shows its
+// definition, and empty space opens the wheel menu (or does nothing when that is switched off in Settings).
+view.addEventListener('contextmenu', e => {
+  if (!pdfDoc || e.target.closest('input,textarea,[contenteditable="true"],button,a')) return;
+  e.preventDefault();
+  pageMenu(e.target, e.clientX, e.clientY);
 });
-
-// Two-finger tap (no pinch, no drag) is the touchscreen equivalent of that right-click/trackpad-click: it opens
-// the menu for whatever annotation sits under the fingers, without needing pixel-precise single-finger accuracy.
-const tfTouches = new Map(); let tfMoved = false;
-pagesEl.addEventListener('pointerdown', e => {
-  if (e.pointerType !== 'touch') return;
-  tfTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (tfTouches.size <= 2) tfMoved = false;
-}, true);
-pagesEl.addEventListener('pointermove', e => {
-  if (e.pointerType !== 'touch' || !tfTouches.has(e.pointerId)) return;
-  const s = tfTouches.get(e.pointerId);
-  if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > 12) tfMoved = true;
-}, true);
-['pointerup', 'pointercancel'].forEach(n => pagesEl.addEventListener(n, e => {
-  if (e.pointerType !== 'touch') return;
-  const wasTwoFingerTap = tfTouches.size === 2 && !tfMoved;
-  const other = [...tfTouches.entries()].find(([id]) => id !== e.pointerId);
-  tfTouches.delete(e.pointerId);
-  if (n === 'pointerup' && wasTwoFingerTap && tfTouches.size === 0) {
-    const cx = other ? (e.clientX + other[1].x) / 2 : e.clientX, cy = other ? (e.clientY + other[1].y) / 2 : e.clientY;
-    const pageEl = document.elementFromPoint(cx, cy)?.closest('.page');
-    if (pageEl) {
-      const P = pages[+pageEl.dataset.i], b = pageEl.getBoundingClientRect();
-      const it = findHit(P, (cx - b.left) / scale, (cy - b.top) / scale, 10);
-      if (it) openFmenu([{ P, it }], cx, cy);
-    }
+// Shared by right-click and the two-finger touchscreen tap.
+function pageMenu(target, x, y, slack = 6) {
+  closeFmenu(); closeWheel(); $('#ctx').hidden = true;
+  const pageEl = target.closest('.page');
+  let flag = null, i = null;
+  if (pageEl) {
+    i = +pageEl.dataset.i;
+    const P = pages[i], b = pageEl.getBoundingClientRect(), fx = (x - b.left) / b.width, fy = (y - b.top) / b.height;
+    const word = wordUnder(pageEl, x, y);
+    const it = findHit(P, (x - b.left) / scale, (y - b.top) / scale, slack);
+    if (it) return openMarkMenu(P, it, x, y, word);
+    flag = window.flagAt?.(i, fx, fy);
+    if (flag && window.areaFlagAt?.(i, fx, fy)) return openFlagMenu(flag, x, y);
+    if (word) { lastLk = { t: '', at: 0 }; return lookupWord(word, x, y); }
+    // with the wheel off, a whole-page flag is still removable from its label at the top of the page
+    if (flag && cfg.wheelMenu === false && fy < .08) return openFlagMenu(flag, x, y);
   }
-  if (tfTouches.size === 0) tfMoved = false;
+  if (cfg.wheelMenu !== false) openWheel(x, y, i);
+}
+// A middle click opens the wheel too: Windows can send one for a three-finger tap on a touchpad.
+view.addEventListener('mousedown', e => { if (e.button === 1 && pdfDoc) e.preventDefault(); });
+view.addEventListener('auxclick', e => {
+  if (e.button !== 1 || !pdfDoc || e.target.closest('input,textarea,button,a')) return;
+  e.preventDefault(); openWheel(e.clientX, e.clientY, pageIndexOf(e.target));
+});
+const pageIndexOf = el => { const p = el?.closest?.('.page'); return p ? +p.dataset.i : null; };
+
+// Touchscreen taps (no pinch, no drag): two fingers act like a right-click, three open the wheel.
+const taps = new Map(); let tapMoved = false, tapMost = 0, tapAt = null;
+view.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'touch') return;
+  if (!taps.size) { tapMoved = false; tapMost = 0; }
+  taps.set(e.pointerId, { x: e.clientX, y: e.clientY, t: e.timeStamp });
+  if (taps.size > tapMost) {
+    tapMost = taps.size; const all = [...taps.values()];
+    tapAt = { x: all.reduce((n, p) => n + p.x, 0) / all.length, y: all.reduce((n, p) => n + p.y, 0) / all.length, t: all[0].t };
+  }
+}, true);
+addEventListener('pointermove', e => {
+  const s = e.pointerType === 'touch' && taps.get(e.pointerId);
+  if (s && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 16) tapMoved = true;
+}, true);
+['pointerup', 'pointercancel'].forEach(n => addEventListener(n, e => {
+  if (e.pointerType !== 'touch' || !taps.delete(e.pointerId)) return;
+  if (n === 'pointercancel') tapMoved = true;
+  if (taps.size || tapMoved || !pdfDoc || e.timeStamp - tapAt?.t > 700) return;
+  const { x, y } = tapAt, target = document.elementFromPoint(x, y);
+  if (!target || !view.contains(target) || target.closest('input,textarea,[contenteditable="true"],button,a')) return;
+  if (tapMost === 3) { closeFmenu(); openWheel(x, y, pageIndexOf(target)); }
+  else if (tapMost === 2) pageMenu(target, x, y, 10);
 }, true));
+
+/* ---------- wheel menu: the round menu on empty space ---------- */
+const wheel = $('#wheel');
+const WI = {
+  hl: ICON.hl, pen: ICON.pen, erase: ICON.erase,
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  flag: '<path d="M5 21V4h12l-2 4 2 4H5"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19"/>',
+  fit: '<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>',
+  lib: '<path d="M5 4v16M10 4v16M14.5 5l5 14.5"/>'
+};
+function closeWheel() { wheel.hidden = true; }
+function openWheel(x, y, i) {
+  closeDict(); $('#ctx').hidden = true;
+  const page = i ?? Math.max(0, (+$('#pg').value || 1) - 1);
+  const flagged = (cfg.flags?.[docId] || []).includes(page);
+  const tap = q => () => document.querySelector(q)?.click();
+  const items = [   // clockwise from the top: [label, icon, action, active, disabled]
+    ['Highlight', WI.hl, tap('#tools [data-t="hl"]'), tool === 'hl'],
+    ['Pen', WI.pen, tap('#tools [data-t="pen"]'), tool === 'pen'],
+    ['Eraser', WI.erase, tap('#tools [data-t="erase"]'), tool === 'erase'],
+    ['Undo', WI.undo, tap('#undo'), false, $('#undo').disabled],
+    [flagged ? 'Unflag' : 'Flag', WI.flag, () => window.toggleFlag(page), flagged],
+    [cfg.dark ? 'Light' : 'Dark', cfg.dark ? WI.sun : WI.moon, tap('#dark')],
+    ['Fit width', WI.fit, tap('#zfit')],
+    ['Library', WI.lib, tap('#homeBtn')]
+  ];
+  const R = 148, r = 64, C = 156, gap = 2.2;   // gap = half the space between two slices, in px
+  const at = (rad, deg) => `${(C + rad * Math.sin(deg * Math.PI / 180)).toFixed(2)} ${(C - rad * Math.cos(deg * Math.PI / 180)).toFixed(2)}`;
+  const slice = k => {
+    const mid = k * 45, o = 22.5 - Math.asin(gap / R) * 180 / Math.PI, n = 22.5 - Math.asin(gap / r) * 180 / Math.PI;
+    return `M${at(R, mid - o)}A${R} ${R} 0 0 1 ${at(R, mid + o)}L${at(r, mid + n)}A${r} ${r} 0 0 0 ${at(r, mid - n)}Z`;
+  };
+  const parts = items.map(([label, icon, , on, off], k) => {
+    const [tx, ty] = at((R + r) / 2, k * 45).split(' ').map(Number);
+    return `<g class="wSlice${on ? ' on' : ''}${off ? ' off' : ''}" role="menuitem" tabindex="${off ? -1 : 0}" aria-label="${label}" aria-disabled="${!!off}" data-k="${k}"><path d="${slice(k)}"/>` +
+      `<svg x="${tx - 11}" y="${ty - 21}" width="22" height="22" viewBox="0 0 24 24">${icon}</svg><text x="${tx}" y="${ty + 17}">${label}</text></g>`;
+  }).join('');
+  wheel.innerHTML = `<svg class="wRoot" viewBox="0 0 312 312" width="312" height="312"><circle class="wBase" cx="${C}" cy="${C}" r="156"/>${parts}` +
+    `<g class="wHub" role="menuitem" tabindex="0" aria-label="More options" data-k="more"><circle cx="${C}" cy="${C}" r="54"/><text class="wPage" x="${C}" y="${C - 1}">Page ${page + 1}</text><text class="wMore" x="${C}" y="${C + 19}">More…</text></g></svg>`;
+  wheel.hidden = false;
+  const h = 156;
+  wheel.style.left = Math.max(h + 6, Math.min(innerWidth - h - 6, x)) - h + 'px';
+  wheel.style.top = Math.max(h + 6, Math.min(innerHeight - h - 6, y)) - h + 'px';
+  const run = g => {
+    if (!g || g.classList.contains('off')) return;
+    closeWheel();
+    if (g.dataset.k === 'more') window.openMore(x, y); else items[+g.dataset.k][2]();
+  };
+  wheel.onclick = e => { e.stopPropagation(); run(e.target.closest('[data-k]')); };
+  wheel.onkeydown = e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); return run(e.target.closest('[data-k]')); }
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!step) return;
+    e.preventDefault(); e.stopPropagation();
+    const all = [...wheel.querySelectorAll('[tabindex="0"]')];
+    all[(all.indexOf(document.activeElement) + step + all.length) % all.length]?.focus();
+  };
+}
+wheel.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); closeWheel(); });
+addEventListener('pointerdown', e => { if (!wheel.hidden && !e.target.closest('#wheel')) closeWheel(); }, true);
+addEventListener('keydown', e => { if (e.key === 'Escape' && !wheel.hidden) { e.preventDefault(); e.stopPropagation(); closeWheel(); } }, true);
+addEventListener('scroll', closeWheel, true); addEventListener('resize', closeWheel); addEventListener('blur', closeWheel);
 
 /* ---------- text selection: keeps drags from jumping around, like the stock pdf.js viewer ---------- */
 const tlEnds = new Map();   // text layer -> its "endOfContent" sentinel
@@ -2418,6 +2835,10 @@ function dictFrame(word, body) {
   dictpop.querySelector('.dpClose').onclick = closeDict;
 }
 let lkTok = 0, lastLk = { t: '', at: 0 };
+const words = createWords({ call: (...a) => call(...a), esc, status: (...a) => status(...a), docId: () => docId, docName: () => fname,
+  library: () => libList, open: e => openEntryNow(e), showing: () => inWords(), count: n => { $('#shelfTitleN').textContent = n; },
+  sort: () => cfg.wordSort, setSort: v => { cfg.wordSort = v; saveCfg(); },
+  selected: () => selected, selecting: () => selMode, toggleSel: k => toggleSel(k), startSel: () => setSelMode(!selMode), selChanged: () => updateSelBar() });
 const defMem = new Map();   // key -> Promise of {ok, j}; shared by prefetch and real lookups, so a prefetched word shows instantly
 function fetchDef(word) {
   const src = cfg.dictSrc || 'cambridge', key = src + '|' + word.toLowerCase();
@@ -2439,7 +2860,7 @@ async function lookupWord(text, cx, cy) {
   if (!word || word.length > 48 || word.split(' ').length > 4) return;
   if (word === lastLk.t && Date.now() - lastLk.at < 400) return;   // Ctrl-down and pointer-up can both fire for one gesture
   lastLk = { t: word, at: Date.now() };
-  const tok = ++lkTok;
+  const tok = ++lkTok, spot = words.locate(cx, cy);
   dictpop.hidden = false; dictFrame(word, '<div class="dpMsg">Looking up…</div>'); place(dictpop, cx, cy);
   try {
     const { ok: rok, j } = await fetchDef(word); if (tok !== lkTok) return;   // a newer lookup (or close) superseded this one
@@ -2449,6 +2870,7 @@ async function lookupWord(text, cx, cy) {
         timeout: nm + ' took too long to answer. Try again.', network: 'Could not reach ' + nm + '. Check your connection and try again.' }[j.error] || 'No definition found.';
       dictFrame(word, '<div class="dpMsg">' + esc(msg) + '</div>');
     } else {
+      words.record(word, spot, j);
       const src = j.source === 'vocabulary' ? 'Vocabulary.com' : 'Cambridge Dictionary';
       dictFrame(j.word || word, `<div class="dpSrc">${esc(src)}${j.url ? ` · <a href="${esc(j.url)}" target="_blank" rel="noopener">open ↗</a>` : ''}</div><ol>${j.definitions.map(d => `<li>${esc(d)}</li>`).join('')}</ol>`);
     }
@@ -2548,12 +2970,31 @@ pagesEl.addEventListener('pointerdown', e => {
   if (!tool || e.button !== 0 || !e.target.classList.contains('ink')) return;
   e.preventDefault();
   const P = pages[+e.target.parentNode.dataset.i], [x, y] = pt(e, P);
-  if (tool === 'text') { openEditor(P, x, y); return; }
+  if (tool === 'text') {
+    if (editor) editor.blur();   // finish the note being typed first, so it can be dragged too
+    const note = (ann[P.i] || []).findLast(it => it.t === 'text' && hit(it, x, y, 0));
+    if (!note) { openEditor(P, x, y); return; }
+    e.target.setPointerCapture(e.pointerId);   // a press on a note: drag moves it, a plain click edits it
+    moving = { P, it: note, x, y, from: { x: note.x, y: note.y }, cx: e.clientX, cy: e.clientY, moved: false };
+    return;
+  }
   e.target.setPointerCapture(e.pointerId);
   if (tool === 'erase') { cur = { P, erase: true }; eraseAt(P, x, y); return; }
   cur = { P, it: { t: tool === 'mk' ? 'hl' : tool, c: color, w: size[tool], p: [[x, y]] } }; drawInk(P);   // 'mk' = freehand highlighter, stored like any highlight stroke
 });
+let moving = null;   // the text note under the pointer while it is pressed
 pagesEl.addEventListener('pointermove', e => {
+  if (moving) {
+    const m = moving, { P, it } = m, [x, y] = pt(e, P);
+    if (!m.moved && Math.hypot(e.clientX - m.cx, e.clientY - m.cy) < 4) return;   // a shaky click is still a click
+    m.moved = true; e.target.style.cursor = 'grabbing';
+    it.x = Math.max(0, Math.min(P.w - it.bw, m.from.x + x - m.x)); it.y = Math.max(0, Math.min(P.h - it.bh, m.from.y + y - m.y));   // stays on its page
+    drawInkSoon(P); return;
+  }
+  if (!cur && e.target.classList.contains('ink')) {   // show that a note can be picked up
+    const P = pages[+e.target.parentNode.dataset.i];
+    e.target.style.cursor = tool === 'text' && (ann[P.i] || []).some(it => it.t === 'text' && hit(it, ...pt(e, P), 0)) ? 'grab' : '';
+  }
   if (!cur) return;
   const [x, y] = pt(e, cur.P);
   if (cur.erase) eraseAt(cur.P, x, y); else { cur.it.p.push([x, y]); drawInkSoon(cur.P); }
@@ -2616,6 +3057,34 @@ view.addEventListener('pointerup', e => {
 const endDraw = () => { if (!cur) return; const c = cur; cur = null; if (!c.erase) add(c.P, c.it); };
 pagesEl.addEventListener('pointerup', endDraw);
 pagesEl.addEventListener('pointercancel', endDraw);
+function endMove(e) {
+  if (!moving) return;
+  const { P, it, x, y, from, moved } = moving; moving = null; e.target.style.cursor = '';
+  if (e.type === 'pointercancel') { Object.assign(it, from); drawInk(P); return; }
+  if (!moved) { openEditor(P, x, y); return; }
+  drawInk(P);
+  if (it.x === from.x && it.y === from.y) return;
+  hist.push({ op: 'edit', i: P.i, it, prev: from }); markPageDirty(P.i); updateUndo(); changed();
+}
+pagesEl.addEventListener('pointerup', endMove);
+pagesEl.addEventListener('pointercancel', endMove);
+
+/* Typing sqrt or cbrt gives an empty root with the cursor inside; for cbrt, Tab hops between the 3 and the inside. */
+function rootType(ta, ch) {
+  if (!mathOn()) return;
+  const at = ta.selectionStart, v = ta.value, count = c => v.split(c).length;
+  if (ch === ')' && v[at] === ')' && count(')') > count('(')) { ta.setRangeText('', at, at + 1, 'end'); return; }   // step over the ) already there
+  const m = /(?<![A-Za-z\\])(sqrt|cbrt)$/.exec(v.slice(0, at)); if (!m) return;
+  const t = m[1] === 'sqrt' ? 'sqrt()' : 'root[3]()';
+  ta.setRangeText(t, m.index, at, 'end'); ta.selectionStart = ta.selectionEnd = m.index + t.length - 1;
+}
+function rootTab(ta, e) {
+  const roots = [...ta.value.matchAll(/root\[([^\]\n]*)\]\(/g)], a = ta.selectionStart;
+  const r = roots.filter(m => m.index <= a).pop(); if (!r) return false;
+  const i0 = r.index + 5, i1 = i0 + r[1].length, inside = r.index + r[0].length;
+  if (a >= i0 && a <= i1) ta.setSelectionRange(inside, inside); else ta.setSelectionRange(i0, i1);
+  return true;
+}
 
 function openEditor(P, x, y) {
   if (editor) editor.blur();
@@ -2624,20 +3093,29 @@ function openEditor(P, x, y) {
     it = list.splice(j, 1)[0]; hist.push({ op: 'del', i: P.i, it, idx: j }); drawInk(P); updateUndo(); break;
   }
   let s = it ? it.s : size.text, c = it ? it.c : color; if (it) { x = it.x; y = it.y; }
+  else y = Math.max(0, y - s * LH / 2);   // centre the first line on the click, not hang it below
   const ta = document.createElement('textarea'); ta.className = 'te'; ta.wrap = 'off'; ta.spellcheck = false; ta.value = it ? it.text : '';
   ta.style.cssText = `left:${x * scale}px;top:${y * scale}px;font:${s * scale}px/${LH} ${FONT};color:${c}`;
   const fitTa = () => {
     const n = ta.value.split('\n'); mctx.font = `${s * 4}px ${FONT}`;
     const w = Math.max(...n.map(l => mctx.measureText(l || ' ').width)) / 4;
     ta.style.width = Math.max(90, w + 16) * scale + 'px'; ta.style.height = n.length * s * LH * scale + 4 + 'px';
+    const L = layoutNote(mctx, ta.value, s * scale, FONT, LH);
+    pv.hidden = !L.math || ta.value.length > ANNOTATION_LIMITS.maxTextLineLength;
+    if (pv.hidden) return;
+    const r = devicePixelRatio || 1, g = pv.getContext('2d');
+    pv.width = Math.ceil((L.w + 8) * r); pv.height = Math.ceil((L.h + 4) * r);
+    pv.style.cssText = `left:${x * scale}px;top:${y * scale + n.length * s * LH * scale + 12}px;width:${L.w + 8}px;height:${L.h + 4}px`;
+    g.scale(r, r); g.fillStyle = c; layoutNote(g, ta.value, s * scale, FONT, LH).draw(4, 2);
   };
+  const pv = document.createElement('canvas'); pv.className = 'tePreview'; pv.hidden = true;
   ta._set = v => { s = v; ta.style.fontSize = s * scale + 'px'; fitTa(); };   // size / color can change while typing
-  ta._setC = v => { c = v; ta.style.color = v; };
+  ta._setC = v => { c = v; ta.style.color = v; fitTa(); };
   let done = false;
   ta.onblur = ev => {
     if (ev && ev.relatedTarget && ev.relatedTarget.matches && ev.relatedTarget.matches('#range,.sw')) return;
     if (done) return; done = true;
-    const text = ta.value.replace(/\s+$/, ''); ta.remove(); if (editor === ta) editor = null;
+    const text = ta.value.replace(/\s+$/, ''); ta.remove(); pv.remove(); if (editor === ta) editor = null;
     if (it && text === it.text && c === it.c && s === it.s) {
       // nothing was actually changed (the box was opened just to look at / reposition the cursor near an
       // existing note and then clicked away): put the original item back exactly as it was, instead of
@@ -2657,28 +3135,32 @@ function openEditor(P, x, y) {
       markPageDirty(P.i); updateUndo(); changed();
     }
   };
-  ta.onkeydown = e => { if (altColor(e)) { e.stopPropagation(); return; } if (e.key === 'Escape') { ta.value = it ? it.text : ''; ta.blur(); } if (!e.ctrlKey) e.stopPropagation(); };
-  ta.oninput = fitTa; P.el.appendChild(ta); editor = ta; fitTa(); ta.focus();
+  ta.onkeydown = e => { if (altColor(e)) { e.stopPropagation(); return; } if (e.key === 'Escape') { ta.value = it ? it.text : ''; ta.blur(); } if (e.key === 'Tab' && rootTab(ta, e)) e.preventDefault(); if (!e.ctrlKey) e.stopPropagation(); };
+  ta.oninput = e => { if (e.inputType === 'insertText') rootType(ta, e.data); fitTa(); }; P.el.append(ta, pv); editor = ta; fitTa(); ta.focus();
 }
 
 /* ---------- saving ---------- */
 function saveIfIdle() {
   if (!pdfDoc || !dirty || !cfg.as) return;
-  if (cur || hp || zr || zt) { clearTimeout(timer); timer = setTimeout(saveIfIdle, 350); return; }
+  if (cur || hp || moving || zr || zt) { clearTimeout(timer); timer = setTimeout(saveIfIdle, 350); return; }
   save();
 }
 function changed() {
-  if (noSave) { status(viewOnly ? 'View only – edit it in the other tab' : 'Encrypted PDF – marks cannot be saved', 'bad'); return; }
+  if (noSave) { status(viewOnly ? 'View only – click the page to edit here' : 'Encrypted PDF – marks cannot be saved', 'bad'); return; }
   dirty = true; rev++; clearTimeout(timer); clearTimeout(retryT); dbgT('chg', 400, 'changed', { rev, as: cfg.as });
   if (cfg.as) { status('Unsaved changes…', 'busy'); timer = setTimeout(saveIfIdle, 1200); } else status('Unsaved – Ctrl+S', 'busy');   // autosave 1.2 s after the last change
 }
 const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
 
+function textCanvas(it) {   // the note at 4x, as it goes into the saved PDF
+  const S = 4, c = document.createElement('canvas'); c.width = Math.ceil(it.bw * S) + 8; c.height = Math.ceil(it.bh * S) + 4;
+  const g = c.getContext('2d'); g.fillStyle = it.c;
+  layoutNote(g, it.text, it.s * S, FONT, LH).draw(0, 0);
+  return c;
+}
+
 function rasterizeTextForPdf(it) {
-  const S = 4, lh = it.s * LH * S, ln = it.text.split('\n');
-  const c = document.createElement('canvas'); c.width = Math.ceil(it.bw * S) + 8; c.height = Math.ceil(ln.length * lh) + 4;
-  const g = c.getContext('2d'); g.fillStyle = it.c; g.textBaseline = 'top'; g.font = `${it.s * S}px ${FONT}`;
-  ln.forEach((l, i) => g.fillText(l, 0, i * lh + it.s * S * (LH - 1) / 2));
+  const c = textCanvas(it), g = c.getContext('2d');
   const imgData = g.getImageData(0, 0, c.width, c.height).data;
   const pxCount = c.width * c.height;
   const rgbBytes = new Uint8Array(pxCount * 3);
@@ -2692,14 +3174,6 @@ function rasterizeTextForPdf(it) {
 
 /* Viewer coordinates (top-left origin, unrotated, 1 unit = 1 pt) -> PDF user space. This honours /Rotate and a crop box
    that does not start at 0,0; the old code assumed neither, so highlights on such pages were saved (and printed) misplaced. */
-function pageMap(page) {
-  const b = page.getCropBox(), rot = ((page.getRotation().angle % 360) + 360) % 360;
-  const f = rot === 90 ? (x, y) => [b.x + y, b.y + x]
-    : rot === 180 ? (x, y) => [b.x + b.width - x, b.y + y]
-    : rot === 270 ? (x, y) => [b.x + b.width - y, b.y + b.height - x]
-    : (x, y) => [b.x + x, b.y + b.height - y];
-  return { f, rot };
-}
 async function buildLegacyFallbackPdf() {
   const doc = await PDFLib.PDFDocument.load(origBytes, { ignoreEncryption: true });
   // pdf-lib keeps /Encrypt but writes the objects it creates unencrypted, which gives a PDF other readers cannot open: never write one
@@ -2707,7 +3181,7 @@ async function buildLegacyFallbackPdf() {
   const pgs = doc.getPages();
   for (const [n, list] of Object.entries(ann)) {
     const page = pgs[n]; if (!page || !list.length) continue;
-    const { f, rot } = pageMap(page);
+    const { f, rot } = pageMapFromBox(page.getCropBox(), ((page.getRotation().angle % 360) + 360) % 360);
     const svg = pts => pts.map(([x, y], i) => { const [X, Y] = f(x, y); return (i ? 'L' : 'M') + X.toFixed(2) + ' ' + (-Y).toFixed(2); }).join(' ');   // drawSvgPath flips y, so pass -Y
     for (const it of list) {
       if (it.t === 'hr') {
@@ -2715,10 +3189,7 @@ async function buildLegacyFallbackPdf() {
         continue;
       }
       if (it.t === 'text') {                       // text is drawn as an image so any language/font works
-        const S = 4, lh = it.s * LH * S, ln = it.text.split('\n');
-        const c = document.createElement('canvas'); c.width = Math.ceil(it.bw * S) + 8; c.height = Math.ceil(ln.length * lh) + 4;
-        const g = c.getContext('2d'); g.fillStyle = it.c; g.textBaseline = 'top'; g.font = `${it.s * S}px ${FONT}`;
-        ln.forEach((l, i) => g.fillText(l, 0, i * lh + it.s * S * (LH - 1) / 2));
+        const S = 4, c = textCanvas(it);
         const img = await doc.embedPng(Uint8Array.from(atob(c.toDataURL('image/png').split(',')[1]), ch => ch.charCodeAt(0)));
         const [X, Y] = f(it.x, it.y + c.height / S);   // bottom-left corner of the picture
         page.drawImage(img, { x: X, y: Y, width: c.width / S, height: c.height / S, rotate: PDFLib.degrees(rot) });
@@ -2740,7 +3211,7 @@ async function buildLegacyFallbackPdf() {
    promise says whether everything is really on disk. */
 function save() {
   if (!pdfDoc) return Promise.resolve(true);
-  if (noSave) { status(viewOnly ? 'View only – edit it in the other tab' : 'Encrypted PDF – marks cannot be saved', 'bad'); return Promise.resolve(true); }
+  if (noSave) { status(viewOnly ? 'View only – click the page to edit here' : 'Encrypted PDF – marks cannot be saved', 'bad'); return Promise.resolve(true); }
   clearTimeout(timer); clearTimeout(retryT);
   if (saving) { again = true; return saveP; }
   saving = true;
@@ -2773,21 +3244,14 @@ function save() {
           dbg('save-built', { ms: Math.round(performance.now() - sT), bytes: body.byteLength ?? body.size, mode: 'legacy-fallback' });
         }
         if (g !== gen) return true;
-        const ac = new AbortController(), to = setTimeout(() => ac.abort(), 60000);   // a stuck request must not leave "saving" on forever
-        let r; try {
-          r = await call('/api/save?id=' + encodeURIComponent(docId || '') + '&mode=' + mode, {
-            method: 'POST', body, signal: ac.signal, headers
-          });
-        } finally { clearTimeout(to); }
+        const post = async (mode, body, headers) => {
+          const ac = new AbortController(), to = setTimeout(() => ac.abort(), 60000);   // a stuck request must not leave "saving" on forever
+          try { return await call('/api/save?id=' + encodeURIComponent(docId || '') + '&mode=' + mode, { method: 'POST', body, signal: ac.signal, headers }); }
+          finally { clearTimeout(to); }
+        };
+        let r = await post(mode, body, headers);
         if (activeSession && r.status === 409 && r.headers.get('X-NoorRead-Need-Full') === '1') {
-          const fullBlob = new Blob(activeSession.getFullParts(pending), { type: 'application/pdf' });
-          const ac2 = new AbortController(), to2 = setTimeout(() => ac2.abort(), 60000);
-          try {
-            r = await call('/api/save?id=' + encodeURIComponent(docId || '') + '&mode=full', {
-              method: 'POST', body: fullBlob, signal: ac2.signal,
-              headers: { 'X-NoorRead-Revision': docRevision || '' }
-            });
-          } finally { clearTimeout(to2); }
+          r = await post('full', new Blob(activeSession.getFullParts(pending), { type: 'application/pdf' }), { 'X-NoorRead-Revision': docRevision || '' });
         }
         if (!r.ok) { const e = new Error(await r.text()); e.status = r.status; throw e; }
         if (g !== gen) return true;
@@ -2857,8 +3321,8 @@ addEventListener('keydown', e => {
     if (k === 'z') { if (typing) return; e.preventDefault(); undo(); }
     else if (k === 's') { e.preventDefault(); save(); }
     else if (k === 'p') { e.preventDefault(); printPdf(); }
-    else if (k === '=' || k === '+') { e.preventDefault(); setScale(scale * 1.15); }
-    else if (k === '-') { e.preventDefault(); setScale(scale / 1.15); }
+    else if (k === '=' || k === '+') { e.preventDefault(); zoomBy(1.15, null, null, true); }
+    else if (k === '-') { e.preventDefault(); zoomBy(1 / 1.15, null, null, true); }
     else if (k >= '1' && k <= '5') { e.preventDefault(); playSound('click'); setTool(['hl', 'mk', 'pen', 'text', 'erase'][+k - 1]); }
     else if (k === 'd') { e.preventDefault(); $('#dark').click(); }
     else if (k === 'o') { e.preventDefault(); pickFile(); }
@@ -2887,19 +3351,27 @@ addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.retur
 })();
 pdfWorker();   // starts loading pdf.js's worker in parallel with fetching and unpacking the file
 if (HOST && window.shelfHost) {   // the Library view: the window says when to slide the shelf in and out; it starts empty, with nothing opened
-  const reload = async () => { const c = await (await call('/api/settings')).json(); Object.assign(cfg, c); took(c); syncSet(); applyAnim(); applyDark(); applyVeil(); };
+  const reload = async () => { const c = await (await call('/api/settings')).json(); Object.assign(cfg, c); took(c); keepModesOnBar(c); syncSet(); applyAnim(); applyDark(); applyVeil(); };
   let asPanel = false;   // the view is showing only the Settings panel
   shelfHost.onSettings(async at => { asPanel = true; await reload().catch(() => {}); setAt = null; setUnder = at; $('#set').hidden = false; placeSet(); });
   new MutationObserver(() => {   // panel closed (✕, Esc, click outside): give the window back once it has faded. "Set wallpaper" opens the Library instead, which closes the view itself.
     if (!asPanel || !$('#set').hidden) return; asPanel = false;
     setTimeout(() => { if (!homeOpen) window.shelfHost.closed(); }, Math.round(220 * (AMS() || 0)));
   }).observe($('#set'), { attributes: true, attributeFilter: ['hidden'] });
+  window.nrShelf = { rest: info => {   // see placeShelf in src/tabs.js
+    if (homeOpen) return;
+    document.documentElement.classList.toggle('resting', !!info);
+    if (!info) return;
+    hostDoc = { has: !!info.has, id: info.id || null }; $('#homeClose').hidden = !hasDoc(); setShelfChrome(true);
+    if (performance.now() - (hideHome.fresh || -1e9) < 600) markOpen();   // just refreshed by closing
+    else renderShelf(true).then(() => markOpen()).catch(() => {});
+  } };
   shelfHost.onShow(info => { hostDoc = { has: !!(info && info.has), id: (info && info.id) || null }; clearTimeout(hideHome.t); if (!homeOpen) showHome(); });
   shelfHost.onHide(() => { if (!homeOpen) { window.shelfHost.closed(); return; } if (oa && oaPending) landOpenAnim(); else hideHome(); });
 } else {
   lockOpen(openCurrent);
   window.tabbar?.onSettings?.(async () => {   // changed in the panel above the panes: take the new values over
-    const c = await (await call('/api/settings')).json(); Object.assign(cfg, c); took(c);
+    const c = await (await call('/api/settings')).json(); Object.assign(cfg, c); took(c); keepModesOnBar(c);
     syncSet(); widgets && widgets.sync(); applyPerf(); applyAnim(); applyToolColor(); applyDark(); applyVeil(); pages.forEach(drawInk);
   });
 }
@@ -2973,7 +3445,7 @@ const appStroke = () => cur;   // the stroke in progress
   rail.id = 'rail'; rail.setAttribute('aria-label', 'Pages');
   rail.innerHTML = '<div id="railHead"><div class="seg"><button data-f="0" class="on">All pages</button><button data-f="1">Marked</button><button data-f="2">Flagged</button></div><input id="railSize" type="range" min="110" max="420" value="200" aria-label="Preview size"><button id="railFull" title="See all pages full screen" aria-label="Full screen"></button></div><div id="railGrip" title="Drag to resize"></div><div id="railList"></div>';
   wrap.insertBefore(rail, view);
-  btn.className = 'b'; btn.title = 'Page previews (F4)'; btn.setAttribute('aria-label', 'Page previews');
+  btn.className = 'b'; btn.id = 'pagesBtn'; btn.title = 'Page previews (F4)'; btn.setAttribute('aria-label', 'Page previews');
   btn.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M8 3h8l4 4v11H8zM16 3v4h4M8 7H4v14h11v-3"/></svg>'; $('#homeBtn').after(btn);
   const list = rail.querySelector('#railList'), band = document.createElement('i'); band.className = 'band';
   let open = false, only = 0, items = [], now_ = -1, running = 0, frame = 0, seen;
@@ -3124,10 +3596,11 @@ const appStroke = () => cur;   // the stroke in progress
     const m = $('#ctx'); m.className = 'rich';
     m.replaceChildren(...list.map(x => {
       const b = document.createElement(x ? 'button' : 'div'); b.className = x ? 'item' : 'sep';
-      if (x) { b.textContent = x[0]; b.disabled = x[1].length > 1 && /^[#\[]/.test(x[1]) && !!document.querySelector(x[1])?.disabled; b.onclick = e => {
+      if (x) { b.textContent = (x[1].includes('data-t=') && document.querySelector(x[1])?.classList.contains('on') ? '✓ ' : '') + x[0]; b.disabled = x[1].length > 1 && /^[#\[]/.test(x[1]) && !!document.querySelector(x[1])?.disabled; b.onclick = e => {
         e.stopPropagation(); closeShelfPopups();   // stopped, or the "clicked outside" handler shuts the panel again at once
         if (x[1] === 'settings') { setAt = { x: ev.clientX, y: ev.clientY }; $('#glide').value = cfg.glide ?? 6; $('#set').hidden = false; placeSet(); }
         else if (x[1] === 'keys') showKeys(true);
+        else if (x[1] === 'reading') { $('#readMode').checked = !cfg.readingMode; $('#readMode').dispatchEvent(new Event('change')); }
         else tap(x[1])();
       }; }
       return b;
@@ -3139,13 +3612,13 @@ const appStroke = () => cur;   // the stroke in progress
   const PAGES = '[aria-label="Page previews"]';
   $('#home').addEventListener('contextmenu', ev => {
     if (ev.defaultPrevented || ev.target.closest('.card,.cont,button,input,select,textarea')) return;
+    if (inWords()) return quick(ev, [['Open a PDF…', '#open'], ['Select words', '#shelves [data-x="select"]'], null, ['Keyboard shortcuts', 'keys'], ['Settings', 'settings']]);
     quick(ev, [['Open a PDF…', '#open'], ['Select books', '#shelfSelect'], ['New collection', '#sbAddTag'], null,
       ['Large covers', '[data-v="grid"]'], ['Compact grid', '[data-v="compact"]'], ['List', '[data-v="list"]'], null, ['Keyboard shortcuts', 'keys'], ['Settings', 'settings']]);
   });
-  view.addEventListener('contextmenu', ev => {
-    if (ev.target !== view && ev.target !== pagesEl) return;
-    quick(ev, [['Fit to width', '#zfit'], ['Page previews', PAGES], null, ['Open a PDF…', '#open'], ['Library', '#homeBtn'], null, ['Print', '#print'], ['Save', '#save'], ['Keyboard shortcuts', 'keys'], ['Settings', 'settings']]);
-  });
+  // "More…" in the middle of the wheel: everything that has no slice of its own.
+  window.openMore = (x, y) => quick({ preventDefault() {}, clientX: x, clientY: y }, [[cfg.readingMode ? 'Turn reading mode off' : 'Turn reading mode on', 'reading'], null,
+    ['Page previews', PAGES], ['Open a PDF…', '#open'], ['Print', '#print'], ['Save', '#save'], ['Settings', 'settings']]);
   $('#rail').addEventListener('contextmenu', ev => quick(ev, [['All pages', '#rail [data-f="0"]'], ['Marked pages only', '#rail [data-f="1"]'], null, ['Full screen on / off', '#railFull'], ['Hide page previews', PAGES]]));
   addEventListener('pointerdown', ev => { if (!ev.target.closest('#ctx')) $('#ctx').hidden = true; }, true);
 }
@@ -3158,7 +3631,7 @@ const appStroke = () => cur;   // the stroke in progress
   addEventListener('keydown', e => { if (e.ctrlKey && e.key === ',') slider.value = level(); });
   slider.value = level();
   function momentum(el) {
-    let vx = 0, vy = 0, x = 0, y = 0, raf = 0, t = 0, lastEv = 0, boost = 1, tau = 300;
+    let vx = 0, vy = 0, x = 0, y = 0, raf = 0, t = 0, lastEv = 0, boost = 1, tau = 300, padT = -1e9;
     const stop = () => { cancelAnimationFrame(raf); raf = 0; vx = vy = 0; boost = 1; };
     function frame(now) {
       // something else moved us (page jump, zoom, scrollbar): let go
@@ -3176,15 +3649,18 @@ const appStroke = () => cur;   // the stroke in progress
     el.addEventListener('wheel', e => {
       const g = level();
       if (!g || e.ctrlKey || e.deltaMode === 2 || e.target.closest('textarea,select,input[type=range]')) return stop();
+      // A touchpad is left to the system: it has its own momentum and stops it when the fingers rest, which a page cannot detect. Gliding on top of
+      // that piled speed up. Only a mouse wheel's notches (steps of 120) glide; anything else, and whatever follows it closely, is a touchpad.
+      const now = performance.now(), wd = e.wheelDeltaY || e.wheelDeltaX;
+      if (now - padT < 400 || !wd || wd % 120 || Math.abs(e.deltaY || e.deltaX) < 50 || (e.deltaX && e.deltaY)) { padT = now; return stop(); }
       e.preventDefault();
       const unit = e.deltaMode ? 33 : 1;
       let dx = e.deltaX * unit, dy = e.deltaY * unit;
       if (e.shiftKey && !dx) { dx = dy; dy = 0; }
-      const notch = Math.abs(dx || dy) >= 50, now = performance.now();
       if (dy * vy < 0 || dx * vx < 0) stop();   // turning round answers at once
-      boost = notch && now - lastEv < 180 ? Math.min(4, boost + .18) : 1;
+      boost = now - lastEv < 180 ? Math.min(4, boost + .18) : 1;
       lastEv = now;
-      tau = notch ? 80 + g * 50 : 40 + g * 18;   // touchpads already send their own tail, so they coast less
+      tau = 80 + g * 50;
       if (!raf) { x = el.scrollLeft; y = el.scrollTop; t = now; raf = requestAnimationFrame(frame); }
       vx += dx * boost / tau; vy += dy * boost / tau;
     }, { passive: false });
@@ -3203,6 +3679,7 @@ function flagsNow() { return [...new Set([...(cfg.flags?.[docId] || []), ...area
     b.innerHTML = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`; return b; };
   const hide = make('Hide my marks', 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6');
   const flag = make('Flag for review (F): drag over a part, or click to flag the whole page', 'M5 21V4h12l-2 4 2 4H5');
+  hide.id = 'hideBtn'; flag.id = 'flagBtn';
   document.querySelector('[aria-label="Page previews"]').after(hide, flag);
   const repaint = () => { pages.forEach(P => drawInk(P)); window.railMarks?.(); };
   const veil = on => { veiled = on ? new WeakSet(Object.values(ann).flat().filter(Boolean)) : null; hide.classList.toggle('on', on); hide.title = on ? 'Show my marks' : 'Hide my marks'; repaint(); };
@@ -3222,6 +3699,11 @@ function flagsNow() { return [...new Set([...(cfg.flags?.[docId] || []), ...area
     areas.forEach(a => add(a.p, 'area', a.r));
   };
   window.paintFlags = paintFlags;
+  window.areaFlagAt = (p, x, y) => areasNow().some(n => n.p === p && x >= n.r[0] && x <= n.r[0] + n.r[2] && y >= n.r[1] && y <= n.r[1] + n.r[3]);
+  window.toggleFlag = p => {
+    const whole = cfg.flags?.[docId] || [], has = whole.includes(p);
+    save(p, 'flags', has ? whole.filter(n => n !== p) : [...whole, p], has ? `Flag removed from page ${p + 1}` : `Page ${p + 1} flagged for review`);
+  };
   // What a right-click at (x, y) on page p can remove: the newest box there, else the page's own flag.
   window.flagAt = (p, x, y) => {
     const areas = areasNow(), whole = cfg.flags?.[docId] || [], done = `Flag removed from page ${p + 1}`;
@@ -3267,7 +3749,24 @@ function flagsNow() { return [...new Set([...(cfg.flags?.[docId] || []), ...area
   if (window.tabbar?.onPane) {
     // This page just needs to know whether it is currently one of several panes (it then hands its toolbar to the shared one) and whether it is the pane that has it.
     let pane = { ids: [] };
-    const paint = () => { const b = document.body; b.classList.add('split'); b.classList.toggle('multi', !!pane.multi); b.classList.toggle('activePane', !!pane.active); };   // zoomed under its shelf the page is still one of several panes: its own toolbar must not appear when the shelf leaves and then vanish when the pane shrinks back
-    tabbar.onPane(p => { pane = p; paint(); });
+    const paint = () => { const b = document.body; b.classList.add('split'); b.classList.toggle('multi', !!pane.multi); b.classList.toggle('activePane', !!pane.active); b.classList.toggle('offscreen', pane.split === false); };   // zoomed under its shelf the page is still one of several panes: its own toolbar must not appear when the shelf leaves and then vanish when the pane shrinks back
+    tabbar.onPane(p => {
+      pane = p; paint();
+      document.body.classList.toggle('zen', !!p.zen);
+      const z = document.getElementById('zenBtn');
+      z.hidden = !(p.reading && p.active); z.textContent = p.zen ? '☰' : '✕';
+      z.title = p.zen ? 'Show toolbar and tabs' : 'Hide toolbar and tabs'; z.setAttribute('aria-label', z.title);
+    });
+    document.getElementById('zenBtn').onclick = () => tabbar.toggleBars();
   }
+}
+
+// Build the bookshelf in the reader as soon as page 1 is on screen (it stays hidden), so the first click has nothing left to build.
+if (!HOST) {
+  const warmShelf = async () => {
+    if (homeOpen || $('#shelves').childElementCount) return;
+    if (!document.querySelector('canvas.pdf.lt,canvas.pdf.dk')) { setTimeout(warmShelf, 100); return; }
+    try { await renderShelf(); } catch {}
+  };
+  setTimeout(warmShelf, 100);
 }

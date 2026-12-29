@@ -8,11 +8,12 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { idOf } = require('./util');
-const { hashBytes, writeSafeFile, tryWriteIfRevision, tryAppendIfRevision } = require('./files');
+const { hashBytes, hashFile, writeSafeFile, tryWriteIfRevision, tryAppendIfRevision } = require('./files');
 const { DocSession } = require('./session');
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.bcmap': 'application/octet-stream', '.pfb': 'application/octet-stream', '.ttf': 'font/ttf', '.otf': 'font/otf', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' };
 const CSP = "default-src 'self' data: blob:; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
+const MAX_LIST = 4 * 1024 * 1024;   // a dropped batch of file paths
 const MAX_PDF = 1024 * 1024 * 1024;   // refuse request bodies over 1 GB
 const MAX_SMALL = 32 * 1024 * 1024;   // settings (wallpaper data URL) and thumbnails stay far below this
 
@@ -51,10 +52,43 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
 
   const isPdfHead = (b) => b.length >= 4 && b.toString('latin1', 0, 4) === '%PDF';
 
+  // an absolute path to a file named .pdf that really starts like one
+  async function isPdfFile(f) {
+    if (typeof f !== 'string' || !path.isAbsolute(f) || !/\.pdf$/i.test(f) || !await isFileAt(f)) return false;
+    let fh; try { fh = await fsp.open(f, 'r'); const head = Buffer.alloc(1024), { bytesRead } = await fh.read(head, 0, 1024, 0); return head.toString('latin1', 0, bytesRead).includes('%PDF'); }
+    catch { return false; } finally { await fh?.close(); }
+  }
+  // keep a copy of a dropped file whose real path is unknown; null when it is not a PDF
+  async function keepCopy(req, name) {
+    const nm = path.basename(name || '');
+    const b = await readBody(req, MAX_PDF);
+    if (!nm || !/\.pdf$/i.test(nm) || b.length < 8 || !b.toString('latin1', 0, Math.min(1024, b.length)).includes('%PDF')) return null;
+    const h = crypto.createHash('sha1').update(b).digest('hex').slice(0, 10);
+    const dir = path.join(store.paths.dropped, h); await fsp.mkdir(dir, { recursive: true });
+    const dest = path.join(dir, nm); if (!fs.existsSync(dest)) await fsp.writeFile(dest, b);
+    return dest;
+  }
+
   // ---- /api handlers: (ctx) where ctx = { req, res, q (URLSearchParams), s (session), method } ----
   const api = {
     async '/api/ping'({ res }) { text(res, 'ok'); },
     async '/api/current'({ res, s }) { json(res, { name: s.cur ? path.basename(s.cur) : null, id: s.id, readOnly: !!s.cur && !s.hasLock, ...(s.id ? await store.getProgress(s.id) : {}) }); },
+
+    // Several views may show one PDF, but only one may edit it. A view asks for the editing turn when it is clicked; the current
+    // editor saves first and steps down. `stale` tells the asking page that its copy is older than the file, so it must reload.
+    async '/api/claim'({ res, s, q }) {
+      if (!s.cur) return json(res, { ok: false });
+      const holder = sessionHolding(s.cur);
+      if (holder && holder !== s) {
+        // a holder that is writing to a recovery copy keeps the turn: its work is not in the original file
+        if (holder.curConflictPath || !hooks.handOver || !(await hooks.handOver(holder))) return json(res, { ok: false });
+        if (sessionHolding(s.cur) === holder) holder.releaseLock();
+      }
+      s.updateLock();
+      if (!s.hasLock) return json(res, { ok: false });
+      let disk = null; try { disk = await hashFile(s.cur); } catch {}
+      json(res, { ok: true, stale: !disk || disk !== q.get('rev') });
+    },
 
     async '/api/file'({ res, s, q }) {
       const fid = q.get('id') || '';
@@ -103,7 +137,7 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
           s.curRevision = r.revision; s.curStamp = null;
           const h = { 'X-NoorRead-Revision': r.revision };
           if (s.curConflictPath) { h['X-NoorRead-Recovery'] = '1'; log('Appended incremental update to the active recovery copy.'); }
-          else await store.setSavedRevision(s.cur, r.revision, log);
+          else { await store.setSavedRevision(s.cur, r.revision, log); hooks.saved?.(s); }
           return text(res, 'ok', 200, h);
         }
         const replaced = await tryWriteIfRevision(body, target, rev, log);
@@ -121,7 +155,7 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
         const nr = hashBytes(body); s.curRevision = nr; s.curStamp = null;
         const h = { 'X-NoorRead-Revision': nr };
         if (s.curConflictPath) { h['X-NoorRead-Recovery'] = '1'; log('Updated the active recovery copy.'); }
-        else await store.setSavedRevision(s.cur, nr, log);
+        else { await store.setSavedRevision(s.cur, nr, log); hooks.saved?.(s); }
         return text(res, 'ok', 200, h);
       } catch (e) {
         log(`PDF save failed: ${e.message}`, 'ERROR');
@@ -168,7 +202,7 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
       if (method === 'POST') {   // cover picture of the PDF that is open right now
         const b = await readBody(req, MAX_SMALL);
         if (!s.cur || q.get('id') !== s.id || b.length < 100 || b.length > 800000 || b[0] !== 0xff || b[1] !== 0xd8) return text(res, 'rejected', 400);
-        await fsp.mkdir(store.paths.thumbs, { recursive: true }); await fsp.writeFile(tf, b); return text(res, 'ok');
+        await fsp.mkdir(store.paths.thumbs, { recursive: true }); await fsp.writeFile(tf, b); store.touched(); return text(res, 'ok');
       }
       try { send(res, 200, 'image/jpeg', await fsp.readFile(tf)); } catch { text(res, 'none', 404); }
     },
@@ -177,23 +211,33 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
     // only ever sees name/size), so edits are saved back to the original. Without a path: fall back to /api/drop.
     async '/api/locate'({ res, s, q }) {
       const p = q.get('path');
-      const ok = !!p && path.isAbsolute(p) && /\.pdf$/i.test(p) && await isFileAt(p);
-      if (!ok) return text(res, '{}');
-      const head = Buffer.alloc(1024); const fd = fs.openSync(p, 'r'); let n = 0; try { n = fs.readSync(fd, head, 0, 1024, 0); } finally { fs.closeSync(fd); }
-      if (!head.subarray(0, n).toString('latin1').includes('%PDF')) return text(res, '{}');
+      if (!await isPdfFile(p)) return text(res, '{}');
       if (hooks.routeOpen && hooks.routeOpen(s, p)) return json(res, { routed: true });
       await s.setCurrent(p); await store.addRecent(p);
       json(res, { name: path.basename(p), id: idOf(p) });
     },
     async '/api/drop'({ req, res, s, q }) {   // ...and if it can't be found, keep a copy so it can still be read and annotated
-      const nm = path.basename(q.get('name') || '');
-      const b = await readBody(req, MAX_PDF);
-      if (!nm || !/\.pdf$/i.test(nm) || b.length < 8 || !b.toString('latin1', 0, Math.min(1024, b.length)).includes('%PDF')) return json(res, { error: 'not a PDF' }, 400);
-      const h = crypto.createHash('sha1').update(b).digest('hex').slice(0, 10);
-      const dir = path.join(store.paths.dropped, h); await fsp.mkdir(dir, { recursive: true });
-      const dest = path.join(dir, nm); if (!fs.existsSync(dest)) await fsp.writeFile(dest, b);
+      const dest = await keepCopy(req, q.get('name'));
+      if (!dest) return json(res, { error: 'not a PDF' }, 400);
       await s.setCurrent(dest); await store.addRecent(dest);
-      json(res, { name: nm, id: idOf(dest) });
+      json(res, { name: path.basename(dest), id: idOf(dest) });
+    },
+    // Several PDFs dropped at once go on the shelf without being opened. Body: { paths: [...] } for files whose real path is known,
+    // or ?name=... with the file itself as the body (a copy is kept, as in /api/drop).
+    async '/api/add'({ req, res, q, method }) {
+      if (method !== 'POST') return text(res, 'method not allowed', 405);
+      let files = [], failed = 0;
+      if (q.get('name')) {
+        const dest = await keepCopy(req, q.get('name'));
+        if (dest) files = [dest]; else failed = 1;
+      } else {
+        let list; try { list = JSON.parse((await readBody(req, MAX_LIST)).toString('utf8')).paths; } catch { list = null; }
+        if (!Array.isArray(list)) return text(res, 'bad json', 400);
+        for (const p of list) { if (await isPdfFile(p)) files.push(p); else failed++; }
+      }
+      const r = await store.addBooks(files);
+      if (!r) return text(res, 'library busy', 503);
+      json(res, { ...r, failed });
     },
 
     async '/api/define'({ res, q }) {
@@ -202,11 +246,15 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
       const r = await dict.define(word, q.get('src'));
       send(res, r.status, 'text/plain; charset=utf-8', r.body);
     },
+    async '/api/words'({ req, res, method }) {   // lookup history (Library > Words)
+      if (method === 'POST') {
+        const b = JSON.parse((await readBody(req, MAX_SMALL)).toString('utf8') || '{}');
+        if (b.add) await store.words.add(b.add); else if (typeof b.remove === 'string' || Array.isArray(b.remove)) await store.words.remove(b.remove);
+        return text(res, 'ok');
+      }
+      json(res, { words: await store.words.read() });
+    },
     async '/api/version'({ res }) { text(res, version); },
-
-    // The window is no longer drawn by an external browser, so there is nothing to choose. Kept so an older page does not break.
-    async '/api/browsers'({ res }) { json(res, []); },
-    async '/api/checkbrowser'({ res }) { json(res, { ok: false }); },
 
     async '/api/guide'({ req, res, method }) {
       if (method === 'POST') { await store.dismissGuide(); return text(res, 'ok'); }
@@ -216,6 +264,7 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
       if (method === 'POST') {
         const body = await readBody(req, MAX_SMALL);
         if (q.get('patch') === '1') await store.patchSettings(JSON.parse(body.toString('utf8'))); else await store.writeSettings(body);
+        if (hooks.settingsChanged) hooks.settingsChanged();
         return text(res, 'ok');
       }
       const b = await store.readSettings(); send(res, 200, 'application/json', b || '{}');

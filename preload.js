@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('tabbar', {
   add: () => ipcRenderer.send('tabs:new'),
   openSettings: (at) => ipcRenderer.send('settings:open', at),   // side by side: Settings opens in that same view
   onSettings: (cb) => ipcRenderer.on('settings:changed', () => cb()),
+  toggleBars: () => ipcRenderer.send('zen:toggle'),   // reading mode: show / hide the toolbar and tab strips
+  onLibraryChanged: (cb) => ipcRenderer.on('library:changed', () => cb()),
   openShelf: () => ipcRenderer.send('shelf:open'),   // side by side: the window shows the Library in a view of its own, above everything
   rects: (list) => ipcRenderer.send('tabs:rects', list),   // where the tabs of this pane's strip are, so a dragged tab can be given a place in it
   select: (id) => ipcRenderer.send('tabs:select', id),
@@ -30,6 +32,7 @@ contextBridge.exposeInMainWorld('tabbar', {
 });
 // The Library view (side by side): the window tells it when to slide in and out, and is told when it has gone.
 contextBridge.exposeInMainWorld('shelfHost', {
+  onChanged: (cb) => ipcRenderer.on('library:changed', () => cb()),
   onShow: (cb) => ipcRenderer.on('shelf:show', (_e, info) => cb(info)),
   onHide: (cb) => ipcRenderer.on('shelf:hide', () => cb()),
   onSettings: (cb) => ipcRenderer.on('settings:show', (_e, at) => cb(at)),
@@ -47,6 +50,19 @@ contextBridge.exposeInMainWorld('splitbar', {
   focusPane: () => ipcRenderer.send('chrome:focus'),
   drag: (phase, i, screenX, screenY) => ipcRenderer.send('split:drag', { phase, i, screenX, screenY }),
   onDir: (cb) => ipcRenderer.on('divider:dir', (_e, dir) => cb(dir)),   // 'row': the divider sits between panes side by side, 'col': between panes stacked
+});
+// The shared toolbar's menus are drawn by a view of their own (menu.html): the toolbar says what is in them and performs what is picked.
+contextBridge.exposeInMainWorld('toolmenu', {
+  warm: () => ipcRenderer.send('menu:warm'),   // toolbar side
+  show: (data) => ipcRenderer.send('menu:show', data),
+  hide: () => ipcRenderer.send('menu:hide'),
+  onEvent: (cb) => ipcRenderer.on('menu:event', (_e, m) => cb(m)),
+  onClosed: (cb) => ipcRenderer.on('menu:closed', () => cb()),
+  onRender: (cb) => ipcRenderer.on('menu:render', (_e, data) => cb(data)),   // menu side
+  onClear: (cb) => ipcRenderer.on('menu:clear', () => cb()),
+  ready: () => ipcRenderer.send('menu:ready'),
+  event: (m) => ipcRenderer.send('menu:event', m),
+  dismiss: (focusPane) => ipcRenderer.send('menu:dismiss', !!focusPane),
 });
 // Drag a tab from a strip to another strip, the middle of a pane, or the left / right / top / bottom of a pane. The mouse positions are screen coordinates; the main window works out the zone.
 contextBridge.exposeInMainWorld('tabdrag', {
