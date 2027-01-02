@@ -106,8 +106,19 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
       send(res, 200, 'application/pdf', bytes, { 'X-NoorRead-Revision': revision, 'X-NoorRead-External-Change': external ? '1' : '0' });
     },
 
+    async '/api/library-folder'({ res, s, q, method }) {   // GET = where copies go; POST ?pick=1 / ?open=1
+      if (method === 'POST' && q.get('pick') === '1') {
+        const dir = hooks.pickFolder ? await hooks.pickFolder(s) : null;
+        if (dir) { await store.patchSettings({ saveDir: dir }); if (hooks.settingsChanged) hooks.settingsChanged(); }
+      }
+      const { dir } = await store.libraryFolder();
+      if (method === 'POST' && q.get('open') === '1' && dir) { await fsp.mkdir(dir, { recursive: true }); hooks.openPath && (await hooks.openPath(dir)); }
+      json(res, { dir });
+    },
+
     async '/api/pick'({ res, s }) {
-      const file = hooks.pickFile ? await hooks.pickFile(s) : null;
+      let file = hooks.pickFile ? await hooks.pickFile(s) : null;
+      if (file) file = await store.importPdf(file);
       let changed = false;
       if (file && !(hooks.routeOpen && hooks.routeOpen(s, file))) { await s.setCurrent(file); changed = true; await store.addRecent(s.cur); }
       json(res, { name: s.cur ? path.basename(s.cur) : null, changed });
@@ -166,9 +177,10 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
     async '/api/library'({ res, s }) { send(res, 200, 'application/json', JSON.stringify(await store.libJson(s.shelfFor ? s.shelfFor.cur : s.cur))); },   // the Library view (side by side) shows the PDF of the pane it was opened from as the one that is open
 
     async '/api/open'({ res, s, q }) {   // open a PDF from the shelf (by id: the page never sends file paths)
-      const hit = await store.findLibPath(q.get('id') || '');
+      let hit = await store.findLibPath(q.get('id') || '');
       const isFile = !!hit && await isFileAt(hit);
       if (!isFile) return json(res, { error: 'missing' }, 404);
+      if (q.get('quiet') !== '1') hit = await store.importPdf(hit);
       if (q.get('quiet') !== '1' && hooks.routeOpen) { const rr = hooks.routeOpen(s, hit, Math.max(0, Math.min(1500, Number(q.get('wait')) || 0))); if (rr) return json(res, { routed: true, hold: rr === 'hold' }); }
       await s.setCurrent(hit);
       if (q.get('quiet') !== '1') await store.addRecent(hit);   // quiet=1: the page is only re-pointing the server at the document it still shows
@@ -192,7 +204,9 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
       const id = q.get('id') || '', file = hooks.pickFile ? await hooks.pickFile(s) : null;
       const ok = !!file && /\.pdf$/i.test(file) && await isFileAt(file);
       if (!ok) return json(res, { changed: false });
-      json(res, { changed: await store.relocate(id, file), name: path.basename(file) });
+      const changed = await store.relocate(id, file);
+      await store.importPdf(file);
+      json(res, { changed, name: path.basename(file) });
     },
     async '/api/forget'({ res, q }) { (await store.forget(q.get('id') || '')) ? text(res, 'ok') : text(res, 'library busy', 503); },
 
@@ -210,8 +224,9 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
     // A PDF was dropped on the window. The preload script reads the file's real path from the OS drop (the page itself
     // only ever sees name/size), so edits are saved back to the original. Without a path: fall back to /api/drop.
     async '/api/locate'({ res, s, q }) {
-      const p = q.get('path');
+      let p = q.get('path');
       if (!await isPdfFile(p)) return text(res, '{}');
+      p = await store.importPdf(p);
       if (hooks.routeOpen && hooks.routeOpen(s, p)) return json(res, { routed: true });
       await s.setCurrent(p); await store.addRecent(p);
       json(res, { name: path.basename(p), id: idOf(p) });
@@ -219,8 +234,9 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
     async '/api/drop'({ req, res, s, q }) {   // ...and if it can't be found, keep a copy so it can still be read and annotated
       const dest = await keepCopy(req, q.get('name'));
       if (!dest) return json(res, { error: 'not a PDF' }, 400);
-      await s.setCurrent(dest); await store.addRecent(dest);
-      json(res, { name: path.basename(dest), id: idOf(dest) });
+      const open = await store.importPdf(dest);
+      await s.setCurrent(open); await store.addRecent(open);
+      json(res, { name: path.basename(open), id: idOf(open) });
     },
     // Several PDFs dropped at once go on the shelf without being opened. Body: { paths: [...] } for files whose real path is known,
     // or ?name=... with the file itself as the body (a copy is kept, as in /api/drop).
@@ -235,7 +251,9 @@ function createServer({ store, logger, dict, wwwRoot, version, hooks }) {
         if (!Array.isArray(list)) return text(res, 'bad json', 400);
         for (const p of list) { if (await isPdfFile(p)) files.push(p); else failed++; }
       }
-      const r = await store.addBooks(files);
+      const copies = [];
+      for (const f of files) copies.push(await store.importPdf(f));
+      const r = await store.addBooks(copies);
       if (!r) return text(res, 'library busy', 503);
       json(res, { ...r, failed });
     },

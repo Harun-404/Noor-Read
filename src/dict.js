@@ -17,6 +17,9 @@ function htmlDecode(s) {
 }
 const cleanHtml = (h) => htmlDecode(h.replace(/<[^>]+>/g, '')).trim();
 
+// Cambridge sends a word it does not have to its dictionary front page, whose description is about the site, not the word.
+const isSiteBlurb = (t) => /^Cambridge Dictionary\b|English-Spanish translation/i.test(t);
+
 function parseDefinition(html, word, src, url) {
   const patterns = src === 'vocabulary' ? [/<p class="short">([\s\S]*?)<\/p>/g, /<p class="long">([\s\S]*?)<\/p>/g] : [/<div class="def ddef_d db">([\s\S]*?)<\/div>/g];
   const defs = [];
@@ -31,7 +34,7 @@ function parseDefinition(html, word, src, url) {
   if (!defs.length) {   // markup changed: the page's own description text usually still holds a definition
     for (const rx of [/<meta[^>]+(?:property="og:description"|name="description")[^>]+content="([^"]+)"/i, /<meta[^>]+content="([^"]+)"[^>]+(?:property="og:description"|name="description")/i]) {
       const m = rx.exec(html);
-      if (m) { const t = cleanHtml(m[1]); if (t.length > 20) { defs.push(t); break; } }
+      if (m) { const t = cleanHtml(m[1]); if (t.length > 20 && !isSiteBlurb(t)) { defs.push(t); break; } }
     }
   }
   if (!defs.length) return null;
@@ -41,7 +44,7 @@ function parseDefinition(html, word, src, url) {
 function createDict({ cacheFile, log, dbg, fetchImpl }) {
   const doFetch = fetchImpl || ((...a) => fetch(...a));
   let cache = new Map(), dirty = false, saveTimer = null, lastSrc = null;
-  try { const j = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); for (const [k, v] of Object.entries(j)) cache.set(k, String(v)); } catch {}
+  try { const j = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); for (const [k, v] of Object.entries(j)) if (!/"definitions":\["Cambridge Dictionary\b/.test(String(v))) cache.set(k, String(v)); } catch {}   // skips site text saved by older versions
 
   const getText = async (url) => {
     const r = await doFetch(url, { headers: HEADERS, signal: AbortSignal.timeout(6000), redirect: 'follow' });

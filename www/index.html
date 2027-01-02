@@ -154,6 +154,15 @@
         <label class="sr"><span class="srt">Always open PDFs in a new tab<small>Even if already open; you edit whichever copy you click</small></span><input id="tabNew" type="checkbox"></label>
         <label class="sr"><span class="srt">Reopen tabs on launch<small>Bring back the PDFs from last time</small></span><input id="tabRestore" type="checkbox"></label>
       </div>
+        <h3 class="sg">Library folder</h3>
+      <div class="sgrp">
+        <label class="sr"><span class="srt">Keep a copy of each PDF<small>Your shelf keeps working if the original is deleted. Existing books are copied at next start</small></span><input id="keepCopies" type="checkbox"></label>
+        <div class="sr"><span class="srt">Save copies in<small id="saveDirText"></small></span></div>
+        <div class="sbtnRow">
+          <button class="sbtn" id="pickDir">Choose folder…</button>
+          <button class="sbtn" id="openDir">Open folder</button>
+        </div>
+      </div>
         <h3 class="sg">Reading stats</h3>
       <div class="sgrp">
         <label class="sr"><span class="srt">Count new PDFs in reading stats<small>Turn off to choose them yourself by right-clicking on the shelf</small></span><input id="trackNew" type="checkbox"></label>

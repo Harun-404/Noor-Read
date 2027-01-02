@@ -10,6 +10,17 @@ Version 3.0 replaced that with the current Electron app (`main.js`, `preload.js`
 `src/*.js`). Their fixes are kept here for history even though the underlying
 file (`server.ps1`) no longer exists.
 
+## 6.1.0
+
+- **Fixed:** a damaged `copies.json` stopped every later PDF from being copied into the library folder. The damaged file is now kept as `copies.json.corrupt` and copying carries on.
+- **Fixed:** looking up a word Cambridge does not have could show the website's own description as its definition.
+- **Docs:** new README layout with a showcase video and a list of shortcuts.
+
+## 6.0.1
+
+- **New:** Noor Read keeps a copy of each PDF in a library folder (Documents\Noor Read by default; change it in Settings). Highlights save into the copy.
+- **New:** if a PDF on the shelf was moved, Noor Read looks for it at startup in Desktop, Documents and Downloads and relinks it when exactly one file has that name.
+
 ## 6.0.0
 
 - **Fixed:** in Library > Words, dragging a box, Ctrl+A and right-click acted as if the PDF shelf were showing. Selection now works on words: drag a box, Ctrl+click, Ctrl+A or **Select**, then Export or Delete.

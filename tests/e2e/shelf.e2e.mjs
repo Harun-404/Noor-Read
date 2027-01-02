@@ -17,6 +17,7 @@ test('the hidden Library updates itself, one card at a time', async () => {
   await fs.mkdir(path.dirname(store.paths.lib), { recursive: true });
   await fs.writeFile(store.paths.lib, JSON.stringify({ items }));
   await fs.writeFile(store.paths.guide, '{"dismissed":true}');
+  await fs.writeFile(store.paths.settings, '{"keepCopies":false}');   // ids come from paths, so keep the books where they are
   const app = await electron.launch({ args: ['--no-sandbox', path.join(root, 'main.js'), items[0].path], cwd: root,
     env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') } });
   const page = (re) => app.windows().find((p) => re.test(p.url()));

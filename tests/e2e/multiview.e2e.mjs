@@ -30,6 +30,9 @@ test('duplicate views take turns editing and no mark is lost', async () => {
   const doc = await PDFLib.PDFDocument.create();
   doc.addPage([400, 600]).drawText('two views', { x: 40, y: 500, size: 16 });
   await fs.writeFile(pdfPath, await doc.save());
+  // This test is about two views of one file, so library copies are off.
+  await fs.mkdir(path.join(home, '.config', 'PDFViewer'), { recursive: true });
+  await fs.writeFile(path.join(home, '.config', 'PDFViewer', 'settings.json'), '{"keepCopies":false}');
   const app = await electron.launch({ args: ['--no-sandbox', path.join(repoRoot, 'main.js'), pdfPath], cwd: repoRoot,
     env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') } });
   const views = () => app.windows().filter((p) => /[?&]split=1/.test(p.url()));

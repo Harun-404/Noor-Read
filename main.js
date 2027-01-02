@@ -30,7 +30,15 @@ const { createServer } = require('./src/server');
 const { createTabs } = require('./src/tabs');
 const { createUpdater } = require('./src/updater');
 
-const store = createStore(DATA_DIR);
+const store = createStore(DATA_DIR, {
+  defaultDir: path.join(app.getPath('documents'), 'Noor Read'),
+  onCopyError: (file, e) => {
+    log(`Could not copy a PDF into the library folder: ${e.message}`, 'WARN');
+    if (copyWarned) return;
+    copyWarned = true;   // once per run: a full disk would otherwise raise a box for every book
+    dialog.showMessageBox({ type: 'warning', title: 'Noor Read', message: `Could not keep a copy of ${path.basename(file)}`, detail: `${e.message}\n\nThe original file is being used. Check the folder in Settings.` });
+  },
+});
 let dbgEnabled = true;
 try { const s = JSON.parse(fs.readFileSync(store.paths.settings, 'utf8').replace(/^﻿/, '')); dbgEnabled = s.dbgLog !== false; } catch {}
 const logger = createLogger({ logDir: store.paths.logs, enabled: dbgEnabled });
@@ -38,7 +46,7 @@ const { log } = logger;
 const version = app.getVersion();
 const dict = createDict({ cacheFile: store.paths.defcache, log, dbg: logger.dbg });
 
-let server = null, tabs = null, updater = null;
+let server = null, tabs = null, updater = null, copyWarned = false;
 
 process.on('uncaughtException', (e) => { try { log(`Unhandled error: ${e && e.stack || e}`, 'ERROR'); logger.flush(); } catch {} });
 process.on('unhandledRejection', (e) => { try { log(`Unhandled error (promise): ${e && e.stack || e}`, 'ERROR'); } catch {} });
@@ -93,6 +101,11 @@ async function start() {
       desktopDir: () => app.getPath('desktop'),
       openPath: (p) => shell.openPath(p),
       showItem: (p) => shell.showItemInFolder(p),
+      pickFolder: async (s) => {
+        const win = tabs && (tabs.windowFor(s) || tabs.window());
+        const r = await dialog.showOpenDialog(win || undefined, { title: 'Where should Noor Read keep your PDFs?', properties: ['openDirectory', 'createDirectory'] });
+        return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+      },
       pickFile: async (s) => {
         const win = tabs && (tabs.windowFor(s) || tabs.window());
         const r = await dialog.showOpenDialog(win || undefined, { properties: ['openFile'], filters: [{ name: 'PDF files', extensions: ['pdf'] }] });
@@ -118,6 +131,9 @@ async function start() {
   await tabs.start(fileFromArgv(process.argv, process.cwd()));
   maybeOpenDefaultAppsSettings();
   startUpdater();
+  // books whose files were moved are found again by name (in the background, after the window is up)
+  setTimeout(async () => { store.relinkMissing([...['desktop', 'documents', 'downloads'].map((n) => app.getPath(n)), (await store.libraryFolder()).dir])
+    .then((n) => { if (n) log(`Relinked ${n} moved PDF(s).`); return store.importAll(); }).catch((e) => log(`Relink failed: ${e.message}`, 'WARN')); }, 3000).unref();
 }
 
 // Installed copies only. Waits a few seconds so it never slows down opening a PDF.

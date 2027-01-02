@@ -1,0 +1,33 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createStore } = require('../src/store');
+
+test('copies into the library folder, keeps progress, never overwrites, follows a new folder', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nr-lib-'));
+  const at = (...p) => path.join(root, ...p);
+  const put = (f, body) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); return f; };
+  const store = createStore(at('data'), { defaultDir: at('books') });
+  const a = put(at('tg', 'a.pdf'), '%PDF one'), other = put(at('dl', 'a.pdf'), '%PDF two');
+  await store.addBooks([a]);
+  await store.setProgress((await store.readLib()).items[0].id, 5, 9);
+  const copy = await store.importPdf(a);
+  assert.strictEqual(copy, at('books', 'a.pdf'));
+  assert.strictEqual((await store.readLib()).items[0].path, copy);
+  assert.strictEqual((await store.readLib()).items[0].page, 5);
+  fs.appendFileSync(copy, ' highlighted');
+  assert.strictEqual(await store.importPdf(a), copy);
+  assert.strictEqual(await store.importPdf(copy), copy);
+  assert.strictEqual(await store.importPdf(other), at('books', 'a (2).pdf'));
+  await store.patchSettings({ saveDir: at('new') });
+  await store.importAll();
+  const moved = (await store.readLib()).items[0].path;
+  assert.strictEqual(moved, at('new', 'a.pdf'));
+  assert.strictEqual(await store.importPdf(a), moved);
+  await store.patchSettings({ keepCopies: false });
+  assert.strictEqual(await store.importPdf(other), other);
+  fs.rmSync(root, { recursive: true, force: true });
+});

@@ -358,7 +358,7 @@ document.querySelectorAll('#set .stab').forEach(b => {
     e.preventDefault(); setTab(n.dataset.tab); n.focus();
   };
 });
-const syncSet = () => { KEYS.forEach(k => $('#' + k).value = cfg[k]); $('#as').checked = cfg.as; $('#wheelMenu').checked = cfg.wheelMenu !== false; syncTheme(); applyToolbar(); $('#readMode').checked = cfg.readingMode === true; $('#tabNew').checked = cfg.tabAlwaysNew === true; $('#tabRestore').checked = cfg.tabRestore !== false; $('#trackNew').checked = cfg.trackNew !== false; $('#soundOn').checked = cfg.sound !== false; $('#rc').checked = cfg.perTool !== false; $('#tb').checked = !!cfg.textBlack; $('#mathOn').checked = cfg.math !== false; applyMath(); $('#dictsrc').value = cfg.dictSrc || 'cambridge'; $('#oanim').value = oaMode();  $('#dbgl').checked = cfg.dbgLog !== false; if (typeof syncBrowser === 'function') syncBrowser(); if (shelfReady) { syncShelfBar(); if (homeOpen) drawShelf(); } applyDictStyle(); applyWallpaper(); applySbPic(); syncReadouts(); };
+const syncSet = () => { $('#keepCopies').checked = cfg.keepCopies !== false; libraryDir(); KEYS.forEach(k => $('#' + k).value = cfg[k]); $('#as').checked = cfg.as; $('#wheelMenu').checked = cfg.wheelMenu !== false; syncTheme(); applyToolbar(); $('#readMode').checked = cfg.readingMode === true; $('#tabNew').checked = cfg.tabAlwaysNew === true; $('#tabRestore').checked = cfg.tabRestore !== false; $('#trackNew').checked = cfg.trackNew !== false; $('#soundOn').checked = cfg.sound !== false; $('#rc').checked = cfg.perTool !== false; $('#tb').checked = !!cfg.textBlack; $('#mathOn').checked = cfg.math !== false; applyMath(); $('#dictsrc').value = cfg.dictSrc || 'cambridge'; $('#oanim').value = oaMode();  $('#dbgl').checked = cfg.dbgLog !== false; if (typeof syncBrowser === 'function') syncBrowser(); if (shelfReady) { syncShelfBar(); if (homeOpen) drawShelf(); } applyDictStyle(); applyWallpaper(); applySbPic(); syncReadouts(); };
 // Once: an earlier Theme setting saved dark PDF pages by mistake. Put the pages back; the moon button works as before afterwards.
 function unforcePages() {
   if (cfg.pageFix) return;
@@ -411,6 +411,10 @@ $('#tbsize').onchange = e => { cfg.toolbarSmall = e.target.value === 'small'; ap
 $('#tabsize').onchange = e => { cfg.tabsSmall = e.target.value === 'small'; applyToolbar(); saveCfg(); };
 $('#wheelMenu').onchange = e => { cfg.wheelMenu = e.target.checked; saveCfg(); };
 $('#trackNew').onchange = e => { cfg.trackNew = e.target.checked; saveCfg(); };
+$('#keepCopies').onchange = e => { cfg.keepCopies = e.target.checked; saveCfg(); };
+const libraryDir = async (query = '', method = 'GET') => { try { $('#saveDirText').textContent = (await (await call('/api/library-folder' + query, { method })).json()).dir; } catch { status('Could not reach the library folder', 'bad'); } };
+$('#pickDir').onclick = () => libraryDir('?pick=1', 'POST');
+$('#openDir').onclick = () => libraryDir('?open=1', 'POST');
 $('#dbgl').onchange = e => { cfg.dbgLog = e.target.checked; saveCfg(); status(cfg.dbgLog ? 'Activity log will be on from next launch' : 'Activity log will be off from next launch', 'ok'); };
 $('#exportLog').onclick = async () => {
   status('Exporting log…', 'busy');

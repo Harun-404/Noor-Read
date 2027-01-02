@@ -28,7 +28,7 @@ npm run dist       # -> dist\Noor-Read-Setup-<version>.exe (per-user installer, 
 | `preload.js` | the only thing the page can call: the real path of a dropped file |
 | `src/server.js` | the local `/api/...` server (replaces `server.ps1`; same contract) |
 | `src/files.js` | revision hashing, atomic save, append-if-unchanged |
-| `src/store.js` | library, thumbnails, settings, saved revisions |
+| `src/store.js` | library, thumbnails, settings, saved revisions, library-folder copies, relinking moved PDFs |
 | `src/session.js` | per-window current document + the "already open in another window" lock |
 | `src/dict.js` | dictionary lookup (Cambridge / Vocabulary.com) |
 | `src/logger.js` | server log, activity log, crash-case extraction |
@@ -52,13 +52,13 @@ refuses saves from a second window. Installed copies update themselves from GitH
 ## Changes from 2.5 (see CHANGELOG.md)
 - The window is Electron's own; the Settings > Browser section is gone.
 - One process, any number of windows (one per PDF). Opening a PDF that is already open brings its window forward.
-- Dropping a PDF on the window opens the real file (saves go back to the original); the old "search Downloads/Desktop for a
+- Dropping a PDF on the window uses the real file (with library copies on, a copy of it is what opens and gets saved); the old "search Downloads/Desktop for a
   file with the same name, size and time" guess is no longer needed. A copy is kept only if the OS gives no path.
 - No PowerShell, no `launcher.cs`, no `Setup.vbs`; the installer is built by electron-builder (NSIS).
 
 ## Releasing
-1. Raise the version: `npm version 5.13.2 --no-git-tag-version`
+1. Raise the version: `npm version 6.1.0 --no-git-tag-version`
 2. Build with `Build Installer.bat`.
-3. On GitHub, create a release with the tag `v<version>` (for example `v5.13.2`).
+3. On GitHub, create a release with the tag `v<version>` (for example `v6.1.0`).
 4. Attach these three files from `dist`: `Noor-Read-Setup-<version>.exe`, its `.exe.blockmap`, and `latest.yml`.
 5. Publish it as a normal release (not a draft or pre-release).

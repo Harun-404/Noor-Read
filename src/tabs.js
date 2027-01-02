@@ -455,6 +455,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
   }
   // opts.group: the pane whose strip the new tab joins (default: the pane you are in). opts.place { anchor, zone }: a pane of its own beside the anchor's.
   async function add(file, opts = {}) {
+    if (file && store.importPdf) file = await store.importPdf(file);
     const view = new WebContentsView({ webPreferences: windowOptions.webPreferences });
     view.setBackgroundColor('#121214');
     const s = server.newSession(win);
@@ -611,6 +612,7 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
       if (win.isMinimized()) win.restore();
       win.show(); win.focus();
       if (!file) { if (!tabs.length) await add(null); return; }
+      if (store.importPdf) file = await store.importPdf(file);
       const hit = settings().tabAlwaysNew !== true && tabs.find((t) => same(t.s.cur, file));
       if (hit) { closeShelf(); return arrive(hit); }   // the bookshelf goes first, or it stays on top of the tab we switch to
       const empty = active && !active.s.cur ? active : null;
@@ -1040,8 +1042,11 @@ function createTabs({ server, store, dataDir, preload, windowOptions, wirePage, 
   return {
     start: (file) => primary.start(file),
     open(file) {   // from Explorer / second launch: a window that already shows the file comes to the front
-      if (file && !alwaysNew()) for (const w of workspaces) if (w.reveal(file)) return Promise.resolve();
-      return primary.open(file);
+      const go = (f) => {
+        if (f && !alwaysNew()) for (const w of workspaces) if (w.reveal(f)) return Promise.resolve();
+        return primary.open(f);
+      };
+      return file && store.importPdf ? store.importPdf(file).then(go) : go(file);
     },
     route(s, file, wait) {
       const own = workspaces.find((w) => w.hasSession(s)) || primary;

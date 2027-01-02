@@ -6,11 +6,11 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { idOf, sleep, Mutex } = require('./util');
-const { swapFile } = require('./files');
+const { swapFile, hashFile } = require('./files');
 
 const { createWords } = require('./words');
 
-function createStore(appData) {
+function createStore(appData, { defaultDir = '', onCopyError = null } = {}) {
   const p = {
     appData,
     lib: path.join(appData, 'library.json'),
@@ -176,6 +176,105 @@ function createStore(appData) {
     try { await fsp.rename(path.join(p.thumbs, e.id + '.jpg'), path.join(p.thumbs, nid + '.jpg')); } catch {}
     e.id = nid; e.path = file; e.name = path.basename(file);
   });
+  // A book whose file is gone from its saved path is looked for by name in the given folders. It is relinked only when
+  // exactly one PDF has that name, so a wrong copy is never picked by guesswork; otherwise "Locate..." stays.
+  async function findByName(roots, wanted, maxDepth = 4, budget = 50000) {
+    const found = new Map([...wanted].map((n) => [n, new Map()]));
+    const queue = roots.filter(Boolean).map((dir) => [dir, 0]);
+    for (let i = 0; i < queue.length && budget > 0; i++) {
+      const [dir, depth] = queue[i];
+      let list; try { list = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+      for (const d of list) {
+        budget--;
+        const full = path.join(dir, d.name);
+        if (d.isDirectory()) { if (depth < maxDepth && !d.name.startsWith('.') && d.name !== 'node_modules') queue.push([full, depth + 1]); }
+        else if (d.isFile()) found.get(d.name.toLowerCase())?.set(full.toLowerCase(), full);
+      }
+    }
+    return { found, complete: budget > 0 };
+  }
+  async function relinkMissing(roots) {
+    const { ok, items } = await readLib(); if (!ok) return 0;
+    const there = await mapLimit(items, 24, async (e) => !!(await statOf(e.path))?.isFile());
+    const lost = items.filter((_, i) => !there[i]); if (!lost.length) return 0;
+    const fileName = (e) => path.basename(e.path).toLowerCase();
+    const { found, complete } = await findByName([...roots, p.dropped], new Set(lost.map(fileName)));
+    if (!complete) return 0;   // a partial search cannot tell that a match is the only one
+    let n = 0;
+    for (const e of lost) {
+      const hits = [...found.get(fileName(e)).values()];
+      // skip a file that is already another book on the shelf
+      if (hits.length !== 1 || (await readLib()).items.some((x) => String(x.id) === idOf(hits[0]))) continue;
+      if (await relocate(String(e.id), hits[0])) n++;
+    }
+    return n;
+  }
+  // ---- library folder: every PDF added to Noor Read is copied into one folder the person chooses, and that copy is what opens ----
+  // copies.json remembers which original went where, so opening the original again opens the same copy.
+  const copiesFile = path.join(appData, 'copies.json');
+  const copyMutex = new Mutex();
+  const inside = (file, dir) => { const r = path.relative(dir, file); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+  async function libraryFolder() {
+    const s = (await readSettingsObject()) || {};
+    const dir = typeof s.saveDir === 'string' && path.isAbsolute(s.saveDir) ? s.saveDir : defaultDir;
+    return { dir, on: !!dir && s.keepCopies !== false };
+  }
+  // Copy `file` into dir without ever overwriting: an identical file is reused, a different one with the same name gets " (2)".
+  async function copyInto(file, dir, hash) {
+    await fsp.mkdir(dir, { recursive: true });
+    const ext = path.extname(file), stem = path.basename(file, ext);
+    for (let n = 1; n < 1000; n++) {
+      const dest = path.join(dir, n === 1 ? stem + ext : `${stem} (${n})${ext}`);
+      if (fs.existsSync(dest)) { if (await hashFile(dest) === hash) return dest; continue; }
+      const tmp = `${dest}.${process.pid}.tmp`;
+      try {
+        await fsp.copyFile(file, tmp);
+        if (await hashFile(tmp) !== hash) throw new Error('the copy does not match the original');
+        await fsp.rename(tmp, dest);
+      } finally { await fsp.rm(tmp, { force: true }).catch(() => {}); }
+      return dest;
+    }
+    throw new Error('too many files with the same name');
+  }
+  // A missing list is an empty one. A damaged one is kept aside and replaced, otherwise every later copy would fail.
+  // Any other read error is thrown, so a list that is only locked for a moment is never overwritten.
+  async function readCopies() {
+    let txt;
+    try { txt = await fsp.readFile(copiesFile, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
+    try {
+      const j = JSON.parse(txt);
+      if (j && typeof j === 'object' && !Array.isArray(j) && Object.values(j).every((v) => v && typeof v.copy === 'string')) return j;
+    } catch {}
+    await fsp.copyFile(copiesFile, copiesFile + '.corrupt');
+    return {};
+  }
+  // Returns the path to open: the copy, or `file` itself when copies are off, it is already in the folder, or copying failed.
+  function importPdf(file) {
+    return copyMutex.run(async () => {
+      const { dir, on } = await libraryFolder();
+      if (!on || !file || inside(file, dir) || inside(file, p.recovery) || !(await statOf(file))?.isFile()) return file;
+      try {
+        const map = await readCopies();
+        const key = file.toLowerCase(), hash = await hashFile(file), known = map[key];
+        let dest = known && known.hash === hash && inside(known.copy, dir) && fs.existsSync(known.copy) ? known.copy : null;
+        if (!dest) {
+          dest = await copyInto(file, dir, hash);
+          for (const v of Object.values(map)) if (v.copy.toLowerCase() === key) v.copy = dest;   // the folder was changed: follow the book
+          map[key] = { copy: dest, hash };
+          await atomicWrite(copiesFile, JSON.stringify(map));
+        }
+        await relocate(idOf(file), dest);   // a book already on the shelf keeps its progress, tags and cover
+        return dest;
+      } catch (e) {
+        try { onCopyError?.(file, e); } catch {}
+        return file;
+      }
+    });
+  }
+  // books that were on the shelf before copies existed (or before the folder was changed)
+  async function importAll() {
+    for (const e of (await readLib()).items) await importPdf(e.path);
+  }
   const clearLibrary = async () => {
     await libMutex.run(() => fsp.rm(p.lib, { force: true })).catch(() => {});
     await fsp.rm(p.thumbs, { recursive: true, force: true }).catch(() => {});
@@ -270,7 +369,7 @@ function createStore(appData) {
 
   const words = createWords({ file: p.words, atomicWrite });
 
-  return { words, paths: p, onChange, touched, addBooks, readReading, readingOp, cleanReading, setProgress, getProgress, setTags, setStatus, setGuest, isGuest, setOrder, forgetMany, forgetMissing, relocate, getSavedRevision, setSavedRevision, readLib, addRecent, libJson, findLibPath, forget, clearLibrary, readSettings, readSettingsObject, writeSettings, patchSettings, guideDismissed, dismissGuide, clearAll, atomicWrite };
+  return { words, paths: p, onChange, touched, addBooks, readReading, readingOp, cleanReading, setProgress, getProgress, setTags, setStatus, setGuest, isGuest, setOrder, forgetMany, forgetMissing, relocate, relinkMissing, importPdf, importAll, libraryFolder, getSavedRevision, setSavedRevision, readLib, addRecent, libJson, findLibPath, forget, clearLibrary, readSettings, readSettingsObject, writeSettings, patchSettings, guideDismissed, dismissGuide, clearAll, atomicWrite };
 }
 
 module.exports = { createStore };

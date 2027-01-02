@@ -1,43 +1,89 @@
-# 🌙 Noor Read
+<div align="center">
 
-### A modern PDF reading experience.
+<img src="docs/screenshots/hero.png" alt="Noor Read: a modern PDF reading experience" width="100%">
 
-![Noor Read](docs/screenshots/hero.png)
+**Your books, your marks, one place.**<br>
+A PDF reader for Windows to read, annotate and organize your books.
 
-A desktop PDF reader that makes reading, annotating and organizing your PDFs more comfortable.
+### [⬇ Download Noor Read](../../releases/latest)
 
-[Download Noor Read](../../releases)
+[See it in action](#see-it-in-action) · [Features](#features) · [Screenshots](#screenshots) · [Installation](#installation) · [Shortcuts](#shortcuts) · [License](#license)
 
----
+</div>
+
+## See it in action
+
+<div align="center">
+
+<a href="docs/media/showcase.mp4"><img src="docs/media/showcase.webp" alt="Noor Read showcase: library, highlighting, drawing, definitions, dark mode, split view" width="100%"></a>
+
+<sub><a href="docs/media/showcase.mp4">▶ Watch the 45-second video with sound</a></sub>
+
+</div>
 
 ## Features
 
-- Dark reading mode
-- Highlighter, freehand highlighter, pen, text notes and eraser
-- Autosave, and it remembers your page
-- Tabs and split view
-- Library with reading progress and a reading-activity log
-- Word definitions from Cambridge Dictionary or Vocabulary.com
+| Feature | What you get |
+|---|---|
+| 🖍️ **Annotate** | Highlighter, freehand highlighter, pen, text notes and eraser |
+| 🌘 **Read comfortably** | Dark reading mode, plus dark, light or system theme for the app |
+| 📖 **Look up words** | Right-click a word for its definition from Cambridge Dictionary or Vocabulary.com (needs internet) |
+| 🔤 **Review your words** | Every lookup is saved under **Library > Words**, ready to sort or export |
+| 🗂️ **Multitask** | Tabs, split view and multiple windows |
+| 📚 **Stay organized** | A library with reading progress, collections and a reading-activity log |
+| 💾 **Never lose your place** | Autosave, and it remembers your page |
+| 🛟 **Keep your books safe** | A copy of each PDF is kept in your library folder |
 
 ## Screenshots
 
-![Highlighting](docs/screenshots/highlight.png)
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/highlight.png"><img src="docs/screenshots/highlight.png" alt="Highlighting"></a></td>
+    <td width="50%"><a href="docs/screenshots/dark.png"><img src="docs/screenshots/dark.png" alt="Dark reading mode"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/definition.png"><img src="docs/screenshots/definition.png" alt="Word definition popup"></a></td>
+    <td width="50%"><a href="docs/screenshots/words.png"><img src="docs/screenshots/words.png" alt="Saved words"></a></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/split.png"><img src="docs/screenshots/split.png" alt="Split view"></a></td>
+    <td width="50%"><a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" alt="Library and reading activity"></a></td>
+  </tr>
+</table>
 
-![Dark reading mode](docs/screenshots/dark.png)
+<p align="center"><sub>Click a picture to see it full size.</sub></p>
 
-![Word definitions](docs/screenshots/definition.png)
+## Your PDF copies
 
-![Saved words](docs/screenshots/words.png)
+When you open or add a PDF, Noor Read keeps a copy in **Documents\Noor Read** and works on that copy.
 
-![Split view](docs/screenshots/split.png)
-
-![Library](docs/screenshots/library.png)
+- **Highlights and notes are saved into the copy.** Your original file is not changed.
+- Your shelf keeps working if the original is deleted.
+- To choose another folder, or turn copies off, go to **Settings > Library folder**.
+- If a PDF on your shelf was moved, Noor Read looks for it in Desktop, Documents and Downloads at startup.
 
 ## Installation
 
-1. Download the Windows installer from [Releases](../../releases).
-2. Run the installer.
-3. Follow the installation instructions.
+Needs 64-bit Windows.
+
+1. ⭐ Star the repo. This step is *very* important (okay, optional).
+2. Download the `.exe` from [Releases](../../releases/latest).
+3. Run it. If Windows warns you, click **More info → Run anyway**.
+4. Open a PDF and enjoy 📖
+
+Installed copies check for updates by themselves and ask before restarting.
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| `H` `M` `P` `T` `E` | Highlighter, freehand highlighter, pen, text note, eraser |
+| `Alt` + drag | Freehand highlight |
+| `Ctrl` + `O` / `S` | Open / save |
+| `Ctrl` + `Z` | Undo |
+| `Ctrl` + `D` | Dark reading mode |
+| `Ctrl` + `B` | Hide or show the toolbar |
+| `Ctrl` + `+` / `-` / `0` | Zoom in / out / fit width |
 
 ## Contributing
 

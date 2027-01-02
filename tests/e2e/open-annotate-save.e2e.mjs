@@ -39,7 +39,13 @@ test.describe('Noor Read smoke test', () => {
     const doc = await PDFLib.PDFDocument.create();
     const page = doc.addPage([400, 600]);
     page.drawText('Noor Read smoke test fixture', { x: 40, y: 500, size: 16 });
-    await fs.writeFile(pdfPath, await doc.save());
+    const originalBytes = Buffer.from(await doc.save());
+    await fs.writeFile(pdfPath, originalBytes);
+
+    // Keep the library folder inside this run's temp dir, so the copy can be checked (and Documents is never touched).
+    const libDir = path.join(tmpDocs, 'library'), dataDir = path.join(tmpHome, '.config', 'PDFViewer');
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ saveDir: libDir }));
 
     // --no-sandbox is only needed on Linux, where the test runs as root (no
     // setuid chrome-sandbox helper available) or under Xvfb with no real
@@ -106,7 +112,9 @@ test.describe('Noor Read smoke test', () => {
     // Verify at the file level, independent of the page's in-memory state:
     // decode the PDF Noor Read actually wrote and confirm a mark was stored
     // for page 0.
-    const saved = await fs.readFile(pdfPath);
+    // The mark is saved into the library copy, and the original is left alone.
+    expect((await fs.readFile(pdfPath)).equals(originalBytes)).toBe(true);
+    const saved = await fs.readFile(path.join(libDir, 'smoke-test.pdf'));
     const { unpackPdfForReader } = await import('../../www/pdf-incremental.mjs');
     const unpacked = await unpackPdfForReader(saved, false, PDFLib);
     expect(unpacked.packed).toBe(true);
