@@ -14,7 +14,11 @@ A PDF reader for Windows to read, annotate and organize your books.
 ## See it in action
 
 
-https://github.com/user-attachments/assets/7d27720a-5bfa-4485-85fc-b8030dc91048
+
+
+https://github.com/user-attachments/assets/5f04911d-f966-4106-87b3-4a19f4e51c64
+
+
 
 
 
