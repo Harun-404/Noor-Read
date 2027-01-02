@@ -13,13 +13,11 @@ A PDF reader for Windows to read, annotate and organize your books.
 
 ## See it in action
 
-<div align="center">
 
-<a href="docs/media/showcase.mp4"><img src="docs/media/showcase.webp" alt="Noor Read showcase: library, highlighting, drawing, definitions, dark mode, split view" width="100%"></a>
+https://github.com/user-attachments/assets/7d27720a-5bfa-4485-85fc-b8030dc91048
 
-<sub><a href="docs/media/showcase.mp4">▶ Watch the 45-second video with sound</a></sub>
 
-</div>
+
 
 ## Features
 
